@@ -1,3 +1,5 @@
+@import '../../styles/designTokens.css';
+
 /* Elegant vertical modal for adding products
    - Vertical-first, max two items per row
    - Small, reusable styles using nmapm- prefix
@@ -5,17 +7,21 @@
 
 :root {
   /* Light theme (default) */
-  --nmapm-backdrop: rgba(2,6,23,0.06);
-  --nmapm-bg: #ffffff;
-  --nmapm-surface: #f7fafc;
-  --nmapm-text: #05121a; /* very dark text for max legibility */
-  --nmapm-muted: rgba(5,18,26,0.78); /* stronger muted for labels/help text */
-  --nmapm-border: rgba(11,18,32,0.18); /* clearer borders for inputs */
-  --nmapm-divider: rgba(11,18,32,0.10);
-  --nmapm-input-bg: #ffffff; /* input background on light */
-  --nmapm-input-border: rgba(11,18,32,0.18);
-  --nmapm-placeholder: rgba(11,18,32,0.60);
-  --nmapm-focus: rgba(25,166,214,0.22);
+  --nmapm-backdrop: var(--c-backdrop);
+  --nmapm-bg: var(--c-surface);
+  --nmapm-surface: var(--c-surface-alt);
+  --nmapm-text: var(--c-text);
+  --nmapm-muted: var(--c-text-dim);
+  --nmapm-border: var(--c-border-soft);
+  --nmapm-divider: var(--c-border-soft);
+  --nmapm-input-bg: var(--c-bg);
+  --nmapm-input-border: var(--c-border);
+  --nmapm-placeholder: var(--c-text-dim);
+  --nmapm-focus: var(--c-blue-soft);
+  --nmapm-accent: var(--c-accent);
+  --nmapm-accent-soft: var(--c-blue-soft);
+  --nmapm-accent-border: var(--c-border);
+  --nmapm-modal-shadow: 0 20px 60px rgba(30,52,80,0.2);
   --nmapm-radius: 12px;
   --nmapm-gap: 14px;
   --nmapm-font-size: 14px; /* base font size for modal controls */
@@ -33,41 +39,58 @@
 /* Dark theme overrides: follow system preference or explicit data-theme="dark" */
 @media (prefers-color-scheme: dark) {
   :root {
-    --nmapm-backdrop: rgba(4,8,16,0.6);
-    --nmapm-bg: #0b1220;
-    --nmapm-surface: #0f1724;
-    --nmapm-text: #e6eef8;
-    --nmapm-muted: rgba(230,238,248,0.72);
-    --nmapm-border: rgba(255,255,255,0.10);
-    --nmapm-divider: rgba(255,255,255,0.04);
-    --nmapm-input-bg: rgba(255,255,255,0.02);
-    --nmapm-input-border: rgba(255,255,255,0.08);
-    --nmapm-placeholder: rgba(230,238,248,0.45);
-    --nmapm-focus: rgba(25,166,214,0.16);
+    --nmapm-backdrop: var(--c-backdrop);
+    --nmapm-bg: var(--c-surface);
+    --nmapm-surface: var(--c-surface-alt);
+    --nmapm-text: var(--c-text);
+    --nmapm-muted: var(--c-text-dim);
+    --nmapm-border: var(--c-border-soft);
+    --nmapm-divider: var(--c-border-soft);
+    --nmapm-input-bg: var(--c-bg);
+    --nmapm-input-border: var(--c-border);
+    --nmapm-placeholder: var(--c-text-dim);
+    --nmapm-focus: var(--c-blue-soft);
+    --nmapm-accent: var(--c-accent);
+    --nmapm-accent-soft: var(--c-blue-soft);
+    --nmapm-accent-border: var(--c-border);
+    --nmapm-modal-shadow: 0 20px 60px rgba(0,0,0,0.6);
   }
 }
 
 /* Explicit data-theme attribute should override system preference when present */
 [data-theme="dark"] {
-  --nmapm-backdrop: rgba(4,8,16,0.6);
-  --nmapm-bg: #0b1220;
-  --nmapm-surface: #0f1724;
-  --nmapm-text: #e6eef8;
-  --nmapm-muted: rgba(230,238,248,0.36);
-  --nmapm-border: rgba(255,255,255,0.04);
+  --nmapm-backdrop: var(--c-backdrop);
+  --nmapm-bg: var(--c-surface);
+  --nmapm-surface: var(--c-surface-alt);
+  --nmapm-text: var(--c-text);
+  --nmapm-muted: var(--c-text-dim);
+  --nmapm-border: var(--c-border-soft);
+  --nmapm-divider: var(--c-border-soft);
+  --nmapm-input-bg: var(--c-bg);
+  --nmapm-input-border: var(--c-border);
+  --nmapm-placeholder: var(--c-text-dim);
+  --nmapm-focus: var(--c-blue-soft);
+  --nmapm-accent: var(--c-accent);
+  --nmapm-accent-soft: var(--c-blue-soft);
+  --nmapm-accent-border: var(--c-border);
+  --nmapm-modal-shadow: 0 20px 60px rgba(0,0,0,0.6);
 }
 [data-theme="light"] {
-  --nmapm-backdrop: rgba(2,6,23,0.06);
-  --nmapm-bg: #ffffff;
-  --nmapm-surface: #f7fafc;
-  --nmapm-text: #05121a;
-  --nmapm-muted: rgba(5,18,26,0.78);
-  --nmapm-border: rgba(11,18,32,0.18);
-  --nmapm-divider: rgba(11,18,32,0.10);
-  --nmapm-input-bg: #ffffff;
-  --nmapm-input-border: rgba(11,18,32,0.18);
-  --nmapm-placeholder: rgba(11,18,32,0.60);
-  --nmapm-focus: rgba(25,166,214,0.22);
+  --nmapm-backdrop: var(--c-backdrop);
+  --nmapm-bg: var(--c-surface);
+  --nmapm-surface: var(--c-surface-alt);
+  --nmapm-text: var(--c-text);
+  --nmapm-muted: var(--c-text-dim);
+  --nmapm-border: var(--c-border-soft);
+  --nmapm-divider: var(--c-border-soft);
+  --nmapm-input-bg: var(--c-bg);
+  --nmapm-input-border: var(--c-border);
+  --nmapm-placeholder: var(--c-text-dim);
+  --nmapm-focus: var(--c-blue-soft);
+  --nmapm-accent: var(--c-accent);
+  --nmapm-accent-soft: var(--c-blue-soft);
+  --nmapm-accent-border: var(--c-border);
+  --nmapm-modal-shadow: 0 20px 60px rgba(30,52,80,0.2);
 }
 
 .nmapm-backdrop {
@@ -80,7 +103,7 @@
 .nmapm-backdrop { overflow-x: hidden; }
 
 .nmapm-modal {
-  width: 100%; max-width: 880px; background: var(--nmapm-bg); color: var(--nmapm-text); border-radius: var(--nmapm-radius); overflow:hidden; box-shadow: 0 20px 60px rgba(2,6,23,0.6);
+  width: 100%; max-width: 880px; background: var(--nmapm-bg); color: var(--nmapm-text); border-radius: var(--nmapm-radius); overflow:hidden; box-shadow: var(--nmapm-modal-shadow);
   font-size: var(--nmapm-font-size);
 }
 
@@ -89,7 +112,7 @@
 
 /* Last-resort clamps to absolutely prevent overflow (use sparingly) */
 .nmapm-backdrop { overflow-x: hidden !important; }
-.nmapm-modal { max-width: calc(100vw - 24px) !important; width: 100% !important; margin: 0 auto !important; }
+.nmapm-modal { max-width: min(880px, calc(100vw - 24px)) !important; width: min(880px, calc(100vw - 24px)) !important; margin: 0 auto !important; }
 .nmapm-previews .nmapm-thumb { width: min(96px, 26vw) !important; height: auto !important; }
 .nmapm-previews .nmapm-thumb img { width: 100% !important; height: auto !important; object-fit: cover !important; }
 
@@ -143,6 +166,7 @@
 .nmapm-row { display: contents; }
 .nmapm-row.single { display: contents; }
 .nmapm-field { min-width:0; display:flex; flex-direction:column; gap:8px; }
+.nmapm-help { display:block; color:var(--nmapm-muted); font-size:0.82rem; line-height:1.4; }
 .nmapm-field.full { grid-column: 1 / -1; }
 
 .nmapm-label { color:var(--nmapm-muted); font-size:0.95rem; }
@@ -221,7 +245,7 @@
   --nmapm-input-bg: #ffffff;
   --nmapm-input-border: rgba(11,18,32,0.18);
   --nmapm-placeholder: rgba(11,18,32,0.60);
-  --nmapm-focus: rgba(25,166,214,0.22);
+  --nmapm-focus: rgba(40,121,208,0.22);
   --nmapm-radius: 12px;
   --nmapm-gap: 14px;
   --nmapm-font-size: 14px;
@@ -387,12 +411,17 @@
 .nmapm-thumb:hover { transform: translateY(-2px); box-shadow: 0 14px 36px rgba(2,6,23,0.42); }
 .nmapm-thumb .nmapm-progress { position: absolute; left: 0; right: 0; bottom: 6px; display:flex; justify-content:center; }
 
-.nmapm-section { display:flex; flex-direction:column; gap:12px; grid-column: 1 / -1; }
+.nmapm-section { display:flex; flex-direction:column; gap:12px; grid-column: 1 / -1; min-width:0; }
 
-.nmapm-inventories { display:flex; flex-direction:column; gap:8px; grid-column: 1 / -1; }
-.nmapm-inv-row { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:8px 0; border-top:1px dashed var(--nmapm-divider); }
-.nmapm-inv-controls { display:flex; gap:8px; align-items:center; }
-.nmapm-inv-controls input { width:110px; padding:8px; height:44px; box-sizing:border-box; }
+.nmapm-section-header { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.nmapm-section-header > div { display:grid; gap:3px; }
+.nmapm-create-inventory { padding:0 12px; height:38px; border-radius:8px; white-space:nowrap; cursor:pointer; }
+.nmapm-inventories { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; grid-column:1 / -1; }
+.nmapm-inv-row { display:flex; gap:12px; align-items:center; justify-content:space-between; min-width:0; padding:10px 12px; border:1px solid var(--nmapm-divider); border-radius:9px; background:var(--nmapm-surface); }
+.nmapm-inv-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.nmapm-inv-controls { display:flex; align-items:center; gap:7px; margin:0; color:var(--nmapm-muted); font-size:0.78rem; white-space:nowrap; }
+.nmapm-inv-controls input { width:88px; min-width:0; padding:0 8px; height:38px; margin:0; box-sizing:border-box; }
+.nmapm-empty-inventories { grid-column:1 / -1; margin:0; padding:12px; border:1px dashed var(--nmapm-divider); border-radius:8px; color:var(--nmapm-muted); }
 
 .nmapm-footer { padding:14px 20px; border-top:1px solid var(--nmapm-border); display:flex; gap:12px; align-items:center; justify-content:flex-end; grid-column: 1 / -1; }
 .nmapm-actions { display:flex; gap:10px; align-items:center; margin-left: auto; }
@@ -400,7 +429,7 @@
 /* Buttons */
 /* Buttons: unify size, font and height to avoid uneven widths/heights */
 .nmapm-btn { padding:0 14px; min-width:96px; height:44px; display:inline-flex; align-items:center; justify-content:center; border-radius:8px; border:1px solid var(--nmapm-border); background:transparent; color:var(--nmapm-text); cursor:pointer; font-size:0.95rem; box-sizing:border-box; }
-.nmapm-btn.primary { background:#19a6d6; color:white; border-color:transparent; }
+.nmapm-btn.primary { background:#2879d0; color:white; border-color:transparent; }
 .nmapm-btn-ghost { background: var(--nmapm-surface); border:1px dashed var(--nmapm-input-border); color:var(--nmapm-text); }
 
 /* Inline subform used when creating a new inventory inside the modal */
@@ -434,14 +463,23 @@
 
 /* Responsive: collapse to single column on small screens */
 @media (max-width: 860px) {
-  .nmapm-body { grid-template-columns: 1fr; }
+  .nmapm-body { grid-template-columns: minmax(0, 1fr); }
   .nmapm-inline { flex-direction:column; align-items:stretch; }
+  .nmapm-inventories { grid-template-columns:1fr; }
+  .nmapm-section-header { align-items:flex-start; flex-direction:column; min-width:0; }
+  .nmapm-create-inventory { width:100%; max-width:100%; }
+  .nmapm-inv-row { align-items:stretch; flex-direction:column; gap:8px; }
+  .nmapm-inv-controls { width:100%; display:grid; grid-template-columns:auto minmax(0, 1fr); }
+  .nmapm-inv-controls input { width:100%; }
+  .nmapm-footer { min-width:0; padding:12px; }
+  .nmapm-actions { width:100%; display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+  .nmapm-actions button, .nmapm-actions .nmapm-btn { min-width:0 !important; width:100% !important; max-width:100% !important; flex:initial !important; padding:0 8px; font-size:0.88rem; }
   /* On small screens keep actions flow as before (no forced right alignment) */
   .nmapm-actions { margin-left: 0; justify-content: center; }
 }
 
 /* Small polish */
-.nmapm-field input:focus, .nmapm-field select:focus { outline:2px solid var(--nmapm-focus); box-shadow: 0 4px 14px rgba(25,166,214,0.08); }
+.nmapm-field input:focus, .nmapm-field select:focus { outline:2px solid var(--nmapm-focus); box-shadow: 0 4px 14px color-mix(in srgb, var(--nmapm-focus) 45%, transparent); }
 
 /* Accessibility helpers */
 .nmapm-modal:focus { outline:none; }
@@ -450,4 +488,174 @@
   width: 6rem !important;
   display: inline-block;
   box-sizing: border-box;
+}
+
+/* Product image card */
+.nmapm-upload {
+  gap: 0.65rem;
+  overflow: visible;
+}
+
+.nmapm-upload input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.nmapm-photo-card {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.9rem;
+  border: 1px solid var(--nmapm-accent-border);
+  border-radius: 15px;
+  background: linear-gradient(125deg, color-mix(in srgb, var(--nmapm-accent) 9%, var(--nmapm-bg)), var(--nmapm-bg) 72%);
+  color: var(--nmapm-text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+.nmapm-photo-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 104px;
+  height: 104px;
+  overflow: hidden;
+  border: 1px solid var(--nmapm-border);
+  border-radius: 13px;
+  background: var(--nmapm-surface);
+  color: var(--nmapm-muted);
+  font-size: 0.76rem;
+}
+
+.nmapm-photo-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  cursor: zoom-in;
+}
+
+.nmapm-photo-preview img:focus-visible {
+  outline: 2px solid var(--nmapm-accent);
+  outline-offset: -3px;
+}
+
+.nmapm-photo-content {
+  display: grid;
+  justify-items: start;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.nmapm-photo-content > strong {
+  color: var(--nmapm-text);
+  font-size: 0.92rem;
+}
+
+.nmapm-photo-content > span {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--nmapm-muted);
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nmapm-photo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.1rem;
+}
+
+.nmapm-photo-actions .nmapm-upload-btn,
+.nmapm-camera-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--nmapm-accent-border);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.nmapm-photo-actions .nmapm-upload-btn {
+  height: auto;
+  background: var(--nmapm-accent-soft);
+  color: var(--nmapm-accent);
+}
+
+.nmapm-camera-btn {
+  background: var(--nmapm-surface);
+  color: var(--nmapm-text);
+}
+
+.nmapm-photo-actions .nmapm-upload-btn:hover,
+.nmapm-camera-btn:hover {
+  border-color: var(--nmapm-accent);
+  background: color-mix(in srgb, var(--nmapm-accent) 18%, var(--nmapm-surface));
+}
+
+.nmapm-photo-actions .nmapm-upload-btn:focus-visible,
+.nmapm-camera-btn:focus-visible {
+  outline: 2px solid var(--nmapm-accent);
+  outline-offset: 2px;
+}
+
+.nmapm-photo-content .nmapm-upload-hint {
+  color: var(--nmapm-muted);
+  font-size: 0.72rem;
+}
+
+.nmapm-upload > .nmapm-previews {
+  justify-content: flex-start;
+  margin: 0;
+}
+
+.nmapm-upload > .nmapm-previews .nmapm-thumb {
+  width: 64px !important;
+  height: 64px;
+  border: 1px solid var(--nmapm-border) !important;
+  border-radius: 10px;
+  background: var(--nmapm-surface) !important;
+  box-shadow: none;
+}
+
+@media (max-width: 480px) {
+  .nmapm-photo-card {
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 0.75rem;
+    padding: 0.7rem;
+  }
+
+  .nmapm-photo-preview {
+    width: 76px;
+    height: 76px;
+  }
+
+  .nmapm-photo-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+
+  .nmapm-photo-actions .nmapm-upload-btn,
+  .nmapm-camera-btn {
+    padding-right: 0.4rem;
+    padding-left: 0.4rem;
+    font-size: 0.72rem;
+  }
 }

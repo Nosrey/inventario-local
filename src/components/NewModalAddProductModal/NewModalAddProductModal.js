@@ -21,7 +21,6 @@ function NewModalAddProductModal({
   const [minQuantity, setMinQuantity] = useState('');
   const [marginPercent, setMarginPercent] = useState(100);
   const [brandId, setBrandId] = useState('');
-  const [selectedInventory, setSelectedInventory] = useState('');
   const [inventoryQuantities, setInventoryQuantities] = useState([]);
   const [imagePreviews, setImagePreviews] = useState([]);
   const [uploadProgress, setUploadProgress] = useState({}); // { fileIndex: { variant: percent } }
@@ -29,6 +28,7 @@ function NewModalAddProductModal({
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerSrc, setViewerSrc] = useState('');
   const fileRef = useRef(null);
+  const cameraFileRef = useRef(null);
   const modalRef = useRef(null);
   const [notification, setNotification] = useState({ message: '', type: '' });
 
@@ -42,6 +42,9 @@ function NewModalAddProductModal({
     try {
       if (fileRef.current) {
         fileRef.current.value = '';
+      }
+      if (cameraFileRef.current) {
+        cameraFileRef.current.value = '';
       }
     } catch (e) { }
     setImagePreviews(prev => {
@@ -73,6 +76,7 @@ function NewModalAddProductModal({
     if (shouldInitialize) {
       lastProductIdRef.current = currentProductId;
       initializedRef.current = true;
+      userModifiedQuantitiesRef.current = false;
     }
 
     if (shouldInitialize) {
@@ -89,13 +93,13 @@ function NewModalAddProductModal({
         else setMarginPercent(100);
       } catch (e) { setMarginPercent(100); }
 
-      setMinQuantity(productToEdit.minQuantity || '');
+      setMinQuantity(productToEdit.minQuantity ?? 0);
       setBrandId(productToEdit.brandId || '');
-      setInventoryQuantities(
-        Array.isArray(productToEdit.inventories)
-          ? productToEdit.inventories.map(i => ({ inventoryId: i.inventoryId, quantity: i.quantity }))
-          : []
-      );
+      const savedQuantities = new Map((productToEdit.inventories || []).map(i => [i.inventoryId, i.quantity]));
+      setInventoryQuantities(inventories.map(inv => ({
+        inventoryId: inv.id,
+        quantity: Number(savedQuantities.get(inv.id)) || 0
+      })));
       // Manejo de previews (igual que antes)
       const previews = [];
       try {
@@ -110,18 +114,20 @@ function NewModalAddProductModal({
       } catch (e) { /* ignore */ }
       setImagePreviews(previews);
       if (fileRef.current) fileRef.current.value = '';
+      if (cameraFileRef.current) cameraFileRef.current.value = '';
       initializedRef.current = true; // Marca como inicializado
     } else if (!productToEdit && !createModeInitializedRef.current) {
       // Solo inicializar modo creación una vez, no cuando inventarios cambian online
       setName('');
       setPrice('');
       setCost('');
-      setMinQuantity('');
+      setMinQuantity(0);
       setBrandId('');
-      setInventoryQuantities([]);
+      setInventoryQuantities(inventories.map(inv => ({ inventoryId: inv.id, quantity: 0 })));
       setImagePreviews([]);
       if (fileRef.current) fileRef.current.value = '';
-      if (inventories.length > 0) setSelectedInventory(inventories[0].id);
+      if (cameraFileRef.current) cameraFileRef.current.value = '';
+      userModifiedQuantitiesRef.current = false;
       createModeInitializedRef.current = true;
     }
   }, [isOpen, productToEdit]);
@@ -191,19 +197,18 @@ function NewModalAddProductModal({
 
   const handleFiles = (e) => {
     const files = Array.from(e.target.files || []);
-    const previews = files.map(f => ({ name: f.name, url: URL.createObjectURL(f), viewerUrl: URL.createObjectURL(f), size: f.size }));
+    if (!files.length) return;
+    const otherInput = e.target === fileRef.current ? cameraFileRef.current : fileRef.current;
+    if (otherInput) otherInput.value = '';
+    const previews = files.map(f => {
+      const url = URL.createObjectURL(f);
+      return { name: f.name, url, viewerUrl: url, size: f.size };
+    });
     // revoke previous
     setImagePreviews(prev => {
       prev.forEach(p => p.url && URL.revokeObjectURL(p.url));
       return previews;
     });
-  };
-
-  const addInventoryRow = () => {
-    const id = selectedInventory || inventories[0]?.id;
-    if (!id) return;
-    if (inventoryQuantities.some(i => i.inventoryId === id)) return;
-    setInventoryQuantities(prev => [...prev, { inventoryId: id, quantity: 0 }]);
   };
 
   const handleQtyChange = (inventoryId, value) => {
@@ -251,8 +256,6 @@ function NewModalAddProductModal({
     initializedRef.current = false;
     onClose && onClose();
   };
-
-  const removeInventory = (inventoryId) => setInventoryQuantities(prev => prev.filter(i => i.inventoryId !== inventoryId));
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   // Create-inventory modal state (uses a small overlay modal to avoid losing product edits)
@@ -346,7 +349,6 @@ function NewModalAddProductModal({
       if (!inventoryQuantities.some(iq => iq.inventoryId === createdId)) {
         setInventoryQuantities(prev => [...prev, { inventoryId: createdId, quantity: 0 }]);
       }
-      setSelectedInventory(createdId);
       setNewInventoryName('');
       clearFileInputAndPreviews();
       setIsNewInventoryOpen(false);
@@ -362,7 +364,12 @@ function NewModalAddProductModal({
     e?.preventDefault?.();
     // collect selected files (if any)
     let files = [];
-    try { files = Array.from(fileRef.current?.files || []); } catch (e) { files = []; }
+    try {
+      files = [
+        ...Array.from(fileRef.current?.files || []),
+        ...Array.from(cameraFileRef.current?.files || [])
+      ];
+    } catch (e) { files = []; }
 
     // progress callback to update local UI
     const progressCb = (p) => {
@@ -384,6 +391,7 @@ function NewModalAddProductModal({
         inventories: inventoryQuantities.map(i => ({ inventoryId: i.inventoryId, quantity: Number(i.quantity) })),
         imageFiles: files
       }, progressCb);
+
       // show success toast local to the modal (visible above modal)
       try { showNotification('Producto guardado con éxito.', 'success', 5000); } catch (e) { }
     } catch (err) {
@@ -439,16 +447,44 @@ function NewModalAddProductModal({
           </div>
 
           <div className="nmapm-row">
-            <label className="nmapm-field">
+            <div className="nmapm-field">
               <span className="nmapm-label">Imagen</span>
               <div className="nmapm-upload">
-                <input ref={fileRef} type="file" multiple accept="image/*" capture="environment" onChange={handleFiles} />
-                <button type="button" className="nmapm-upload-btn" onClick={() => fileRef.current?.click()} aria-label={imagePreviews.length ? 'Editar imagen' : 'Subir imagen'}>{imagePreviews.length ? 'Editar' : 'Subir'}</button>
-                <div className="nmapm-upload-hint">PNG/JPG • Máx 5MB</div>
-                {/* {imagePreviews.length > 0 && (
-                  <div className={`nmapm-previews ${imagePreviews.length === 1 ? 'center' : ''}`}>
-                    {imagePreviews.map((p, i) => (
-                      <div key={i} className="nmapm-thumb">
+                <input ref={fileRef} type="file" multiple accept="image/*" onChange={handleFiles} />
+                <input ref={cameraFileRef} type="file" accept="image/*" capture="environment" onChange={handleFiles} />
+                <div className="nmapm-photo-card">
+                  <div className="nmapm-photo-preview">
+                    {imagePreviews.length > 0 ? (
+                      <img
+                        src={imagePreviews[0].url}
+                        alt={name ? `Foto de ${name}` : 'Vista previa del producto'}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => { setViewerSrc(imagePreviews[0].viewerUrl || imagePreviews[0].url); setViewerOpen(true); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setViewerSrc(imagePreviews[0].viewerUrl || imagePreviews[0].url); setViewerOpen(true); } }}
+                      />
+                    ) : (
+                      <span aria-hidden="true">Sin foto</span>
+                    )}
+                  </div>
+                  <div className="nmapm-photo-content">
+                    <strong>{imagePreviews.length ? 'Foto del producto' : 'Añade una foto'}</strong>
+                    <span>{imagePreviews.length ? imagePreviews[0].name : 'Elige una imagen guardada o toma una nueva con la cámara.'}</span>
+                    <div className="nmapm-photo-actions">
+                      <button type="button" className="nmapm-upload-btn" onClick={() => fileRef.current?.click()}>
+                        Elegir de galería
+                      </button>
+                      <button type="button" className="nmapm-camera-btn" onClick={() => cameraFileRef.current?.click()}>
+                        Tomar foto
+                      </button>
+                    </div>
+                    <div className="nmapm-upload-hint">PNG/JPG · Máx. 5 MB</div>
+                  </div>
+                </div>
+                {imagePreviews.length > 1 && (
+                  <div className="nmapm-previews">
+                    {imagePreviews.slice(1).map((p, index) => (
+                      <div key={index + 1} className="nmapm-thumb">
                         <img
                           src={p.url}
                           alt={p.name}
@@ -464,9 +500,9 @@ function NewModalAddProductModal({
                               <div style={{ fontSize: '0.75rem' }}>{p.name}</div>
                               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                                 <div style={{ width: 140, height: 8, background: '#eee', borderRadius: 6 }}>
-                                  <div style={{ width: `${uploadProgress[i]?.full || 0}%`, height: '100%', background: '#2b8aef', borderRadius: 6 }} />
+                                  <div style={{ width: `${uploadProgress[index + 1]?.full || 0}%`, height: '100%', background: '#2b8aef', borderRadius: 6 }} />
                                 </div>
-                                <div style={{ fontSize: '0.75rem', minWidth: 36 }}>{uploadProgress[i]?.full ?? 0}%</div>
+                                <div style={{ fontSize: '0.75rem', minWidth: 36 }}>{uploadProgress[index + 1]?.full ?? 0}%</div>
                               </div>
                             </div>
                           ) : (
@@ -476,7 +512,7 @@ function NewModalAddProductModal({
                       </div>
                     ))}
                   </div>
-                )} */}
+                )}
                 {/* Image viewer for previews */}
                 <ImageViewerModal isOpen={viewerOpen} onClose={() => setViewerOpen(false)} src={viewerSrc} alt={name || 'Imagen'} />
                 {/* Create Brand Modal (small overlay) */}
@@ -507,7 +543,7 @@ function NewModalAddProductModal({
                   </div>
                 )}
               </div>
-            </label>
+            </div>
 
             <label className="nmapm-field">
               <span className="nmapm-label">Costo</span>
@@ -539,43 +575,32 @@ function NewModalAddProductModal({
             </label>
           </div>
 
-          <div className="nmapm-row single">
-            <label className="nmapm-field full">
-              <span className="nmapm-label">Cantidad mínima (alertas)</span>
-              <input type="number" value={minQuantity} onChange={e => setMinQuantity(e.target.value)} />
-            </label>
-          </div>
-
           <div className="nmapm-section">
-            <span className="nmapm-label">Asignar a Inventarios</span>
-            <div className="nmapm-row">
-              <div className="nmapm-field">
-                <div className="nmapm-inline">
-                  <select value={selectedInventory || inventories[0]?.id || ''} onChange={e => setSelectedInventory(e.target.value)}>
-                    {inventories.map(inv => <option key={inv.id} value={inv.id}>{inv.name}</option>)}
-                  </select>
-                  <button type="button" className="nmapm-btn" onClick={addInventoryRow}>Añadir</button>
-                </div>
-                <button type="button" className="nmapm-btn-ghost" onClick={() => setIsNewInventoryOpen(true)}>Crear Inventario</button>
+            <div className="nmapm-section-header">
+              <div>
+                <span className="nmapm-label">Existencias por inventario</span>
+                <small className="nmapm-help">Asigna las unidades disponibles en cada ubicación.</small>
               </div>
+              <button type="button" className="nmapm-btn-ghost nmapm-create-inventory" onClick={() => setIsNewInventoryOpen(true)}>+ Crear inventario</button>
             </div>
 
-            {inventoryQuantities.length > 0 && (
-              <div className="nmapm-inventories">
-                {inventoryQuantities.map(iq => {
-                  const inv = inventories.find(x => x.id === iq.inventoryId) || {};
-                  return (
-                    <div key={iq.inventoryId} className="nmapm-inv-row">
-                      <div className="nmapm-inv-name">{inv.name || iq.inventoryId}</div>
-                      <div className="nmapm-inv-controls">
-                        <input type="number" value={iq.quantity} onChange={e => handleQtyChange(iq.inventoryId, e.target.value)} />
-                        <button type="button" className="nmapm-btn-ghost" onClick={() => removeInventory(iq.inventoryId)}>×</button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <div className="nmapm-inventories">
+              {inventoryQuantities.map(iq => {
+                const inv = inventories.find(x => x.id === iq.inventoryId) || {};
+                return (
+                  <div key={iq.inventoryId} className="nmapm-inv-row">
+                    <span className="nmapm-inv-name">{inv.name || iq.inventoryId}</span>
+                    <label className="nmapm-inv-controls">
+                      <span>Unidades</span>
+                      <input type="number" min="0" step="1" value={iq.quantity} aria-label={`Cantidad en ${inv.name || iq.inventoryId}`} onChange={e => handleQtyChange(iq.inventoryId, e.target.value)} />
+                    </label>
+                  </div>
+                );
+              })}
+              {inventoryQuantities.length === 0 && (
+                <p className="nmapm-empty-inventories">No hay inventarios creados todavía.</p>
+              )}
+            </div>
           </div>
 
           <footer className="nmapm-footer">

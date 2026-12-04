@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import './ProductSearchModal.css';
 import { createSearcher } from '../../../utils/smartSearch';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../../../firebase.js';
 import PhotoPromptModal from '../PhotoPromptModal/PhotoPromptModal.js';
 
@@ -30,10 +30,13 @@ function ProductSearchModal({
   reservedMap = {}, /* mapa de reservas por otras pestañas: { docId: qty } */
   autoCloseAfterAdd = false,
   useSmartSearch = false,
+  onSmartSearchChange,
   photoPromptEnabled = true,
 }) {
   const [rawSearch, setRawSearch] = useState('');
   const [search, setSearch] = useState('');
+  const rawSearchRef = useRef(rawSearch);
+  rawSearchRef.current = rawSearch;
   // Default smart search OFF unless explicitly enabled in stored prefs
   const [localUseSmartSearch, setLocalUseSmartSearch] = useState(useSmartSearch);
   const [focusIndex, setFocusIndex] = useState(-1);
@@ -77,31 +80,14 @@ function ProductSearchModal({
     }
   }, [isOpen]);
 
-  // Load user preference for smart search when modal opens
+  // Keep the modal checkbox in sync with the cashier preference (gear button).
   useEffect(() => {
-    let mounted = true;
-    const loadPref = async () => {
-      try {
-        // if user prop provided, try to read from users/{uid}.prefs.useSmartProductSearch
-        if (typeof user === 'object' && user?.uid) {
-          const r = await getDoc(doc(db, 'users', user.uid));
-          if (!mounted) return;
-          const data = r.exists() ? r.data() : {};
-          const prefs = data.prefs || {};
-          // Only enable when explicitly true in prefs
-          if (prefs && prefs.useSmartProductSearch === true) setLocalUseSmartSearch(true);
-        } else {
-          // anonymous or no user: read from localStorage
-          const raw = localStorage.getItem('prefs:useSmartProductSearch');
-          if (raw !== null) setLocalUseSmartSearch(raw === '1');
-        }
-      } catch (e) {
-        // ignore and keep default
-      }
-    };
-    if (isOpen) loadPref();
-    return () => { mounted = false; };
-  }, [isOpen, user]);
+    setLocalUseSmartSearch(useSmartSearch);
+    setSearch(rawSearchRef.current);
+    setFocusIndex(-1);
+    setScrollTop(0);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [useSmartSearch]);
 
   // Escape cierra
   useEffect(() => {
@@ -172,7 +158,7 @@ function ProductSearchModal({
   const filtered = useMemo(() => {
     if (!search.trim()) return productsWithStock;
     const q = search.toLowerCase();
-    if (!useSmartSearch) {
+    if (!localUseSmartSearch) {
       // simple includes-based search (older behaviour)
       return productsWithStock.filter(p => (p.name || '').toLowerCase().includes(q) || String(p.id).includes(q) || (p.docId && String(p.docId).includes(q)));
     }
@@ -461,13 +447,13 @@ function ProductSearchModal({
   return (
     <div
       ref={backdropRef}
-      className="lps-backdrop"
+      className="lps-backdrop cashier-product-search-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="Buscar y añadir producto"
       onMouseDown={handleBackdrop}
     >
-      <div className="lps-modal">
+      <div className="lps-modal cashier-product-search">
         {modalNotice && (
           <div
             className={`app-toast ${modalNotice.type}`}
@@ -535,16 +521,22 @@ function ProductSearchModal({
 
         <header className="lps-header">
           <h2 className="lps-title">Añadir Producto</h2>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem' }}>
+          <div className="lps-header-controls">
+            <label className={`lps-smart-search-toggle ${localUseSmartSearch ? 'is-enabled' : ''}`}>
               <input
                 type="checkbox"
                 checked={!!localUseSmartSearch}
                 onChange={async (e) => {
                   const val = !!e.target.checked;
                   setLocalUseSmartSearch(val);
+                  setSearch(rawSearch);
+                  setFocusIndex(-1);
+                  setScrollTop(0);
+                  if (listRef.current) listRef.current.scrollTop = 0;
                   try {
-                    if (typeof user === 'object' && user?.uid) {
+                    if (onSmartSearchChange) {
+                      await onSmartSearchChange(val);
+                    } else if (typeof user === 'object' && user?.uid) {
                       // persist under users/{uid}.prefs.useSmartProductSearch
                       const uRef = doc(db, 'users', user.uid);
                       // merge prefs safely
@@ -558,7 +550,7 @@ function ProductSearchModal({
                   }
                 }}
               />
-              <span style={{ fontSize: '0.9rem' }}>Búsqueda inteligente</span>
+              <span>Búsqueda inteligente</span>
             </label>
             <button type="button" className="lps-close" aria-label="Cerrar" onClick={onClose}>×</button>
           </div>

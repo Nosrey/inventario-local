@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { doc, setDoc, serverTimestamp, updateDoc, increment, getDoc, getDocFromServer, runTransaction } from 'firebase/firestore';
+import { doc, setDoc, serverTimestamp, updateDoc, getDoc, getDocFromServer, runTransaction, collection, addDoc } from 'firebase/firestore';
+import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { db } from '../../firebase.js';
 import QtyButton from '../UI/QtyButton';
 import { useData } from '../../context/DataProvider.jsx';
@@ -35,7 +36,15 @@ const formatUSD = (v) =>
 const formatBs = (v) => `${Math.max(0, Math.round(v)).toLocaleString('es-VE')} Bs.`;
 
 function Buys({ user, initialActiveInventoryId }) {
-  const { loading, products, inventories, settings } = useData();
+  const { loading, products, inventories, brands, settings } = useData();
+  useEffect(() => {
+    document.body.classList.add('app-theme-active');
+    document.documentElement.classList.add('app-theme-active');
+    return () => {
+      document.body.classList.remove('app-theme-active');
+      document.documentElement.classList.remove('app-theme-active');
+    };
+  }, []);
   const [activeInventoryId, setActiveInventoryId] = useState(null);
 
   const defaultCustomer = { name: '', phone: '', id: '', address: '', notes: '' };
@@ -458,6 +467,126 @@ function Buys({ user, initialActiveInventoryId }) {
     showNotification._t = window.setTimeout(() => setNotification({ message: '', type: '' }), duration);
   };
 
+  const handleCreateBrand = async (brandName) => {
+    const normalize = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const name = String(brandName || '').trim().replace(/\s+/g, ' ');
+    if (!name) return null;
+    const existing = brands.find(brand => normalize(brand.name) === normalize(name));
+    if (existing) return existing;
+    try {
+      const brandRef = await addDoc(collection(db, 'brands'), { name });
+      return { id: brandRef.id, name };
+    } catch (error) {
+      console.error('Error creando marca desde Compras:', error);
+      showNotification(error?.message || 'No se pudo crear la marca.', 'error');
+      return null;
+    }
+  };
+
+  const handleSaveProductFromBuy = async (productData) => {
+    const docId = productData?.docId;
+    if (!docId) {
+      showNotification('No se pudo identificar el producto que deseas editar.', 'error');
+      return false;
+    }
+
+    const name = String(productData.name || '').trim().replace(/\s+/g, ' ');
+    const payload = {
+      name,
+      price: Number(productData.price) || 0,
+      cost: Number(productData.cost) || 0,
+      brandId: productData.brandId || null
+    };
+    if (!payload.name) {
+      showNotification('El nombre del producto no puede estar vacío.', 'error');
+      return false;
+    }
+    if (payload.price < 0 || payload.cost < 0) {
+      showNotification('El costo y el precio deben ser mayores o iguales a cero.', 'error');
+      return false;
+    }
+
+    const uploadedRefs = [];
+    let imageUpdates = {};
+
+    const resizeImage = async (file, maxDimension, mimeType, quality) => {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) {
+        bitmap.close();
+        throw new Error('No se pudo preparar la imagen seleccionada.');
+      }
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      return new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+          if (blob) resolve(blob);
+          else reject(new Error('No se pudo procesar la imagen seleccionada.'));
+        }, mimeType, quality);
+      });
+    };
+
+    try {
+      const imageFiles = Array.from(productData.imageFiles || []);
+      if (imageFiles.length) {
+        const storage = getStorage();
+        const fullImages = [];
+        const thumbnails = [];
+        for (let index = 0; index < imageFiles.length; index += 1) {
+          const file = imageFiles[index];
+          const safeName = String(file.name || 'image').replace(/[^a-zA-Z0-9._-]/g, '_');
+          const basename = `${Date.now()}_${index}_${safeName}`;
+          const fullBlob = await resizeImage(file, 1080, 'image/jpeg', 0.8);
+          const thumbnailBlob = await resizeImage(file, 300, 'image/webp', 0.8);
+          const fullRef = storageRef(storage, `products/${docId}/${basename}_full.jpg`);
+          const thumbnailRef = storageRef(storage, `products/${docId}/${basename}_thumb.webp`);
+          uploadedRefs.push(fullRef, thumbnailRef);
+          await uploadBytes(fullRef, fullBlob, {
+            contentType: fullBlob.type || 'image/jpeg',
+            cacheControl: 'public, max-age=31536000'
+          });
+          await uploadBytes(thumbnailRef, thumbnailBlob, {
+            contentType: thumbnailBlob.type || 'image/webp',
+            cacheControl: 'public, max-age=31536000'
+          });
+          fullImages.push(await getDownloadURL(fullRef));
+          thumbnails.push(await getDownloadURL(thumbnailRef));
+        }
+        imageUpdates = {
+          images: fullImages,
+          thumbnailsWebp: thumbnails,
+          image: fullImages[0] || null,
+          thumbnail: thumbnails[0] || null,
+          thumbnailWebp: thumbnails[0] || null
+        };
+      }
+
+      await setDoc(doc(db, 'products', docId), {
+        ...payload,
+        ...imageUpdates,
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+      const existingProduct = products.find(product => (product.docId || product.id) === docId) || {};
+      return {
+        ...existingProduct,
+        ...payload,
+        ...imageUpdates,
+        docId
+      };
+    } catch (error) {
+      await Promise.all(uploadedRefs.map(ref => deleteObject(ref).catch(cleanupError => {
+        console.warn('No se pudo limpiar una imagen subida durante la edición de Compras:', cleanupError);
+      })));
+      console.error('Error guardando detalles del producto desde Compras:', error);
+      showNotification(error?.message || 'No se pudo guardar el producto.', 'error');
+      return false;
+    }
+  };
+
   // Enhanced persistent notification + retry manager
   const retryRef = useRef({ timer: null, running: false, resolve: null, reject: null });
   const lastOperationRef = useRef(null);
@@ -548,7 +677,32 @@ function Buys({ user, initialActiveInventoryId }) {
     updateCurrentTabCart(prev => {
       const existing = prev.find(i => (i.docId || i.id) === key);
       if (existing) {
-        return prev.map(i => (i.docId || i.id) === key ? { ...i, docId: key, quantity: i.quantity + quantity } : i);
+        return prev.map(i => {
+          if ((i.docId || i.id) !== key) return i;
+          const next = {
+            ...i,
+            ...product,
+            docId: key,
+            quantity: (Number(i.quantity) || 0) + (Number(quantity) || 0)
+          };
+          const updatedBaseCost = Number(product.cost ?? product.price ?? 0);
+          next.baseCost = updatedBaseCost;
+          if (i.customCost) {
+            next.cost = i.cost;
+            next.costBs = i.costBs;
+            next.costUsdAdjusted = i.costUsdAdjusted;
+            next.costBsDecimals = i.costBsDecimals;
+            next.customCost = true;
+          } else {
+            const unit = calculateAmounts(updatedBaseCost, appSettings.dolarBCV, appSettings.dolarParalelo);
+            next.cost = Number(updatedBaseCost.toFixed(2));
+            next.costUsdAdjusted = Number((unit.usdAdjusted || 0).toFixed(2));
+            next.costBs = unit.bs;
+            next.costBsDecimals = unit.bsDecimals;
+            next.customCost = false;
+          }
+          return next;
+        });
       }
 
       const costUsd = Number(product.cost ?? product.price ?? 0);
@@ -678,37 +832,42 @@ function Buys({ user, initialActiveInventoryId }) {
     if (!activeInventoryId) { showNotification('No hay un inventario seleccionado.', 'error'); return; }
 
   setIsProcessingBuy(true);
-  const inventoryDocRef = doc(db, 'inventories', activeInventoryId);
   let operationFn = null;
   try {
       // --- VALIDACIÓN PREVIA (usar cache cuando sea posible) ---
-      // Recolectar cantidades desde cache
-      const cachedInv = inventories.find(i => i.id === activeInventoryId) || null;
-      let needRemoteCheck = false;
+      const inventoryById = new Map(inventories.map(inventory => [inventory.id, inventory]));
+      const inventoryIdsToCheck = new Set();
       const diffs = [];
       for (const item of cart) {
+        const inventoryId = item.purchaseInventoryId || activeInventoryId;
+        const cachedInv = inventoryById.get(inventoryId) || null;
         const cachedQty = Number(cachedInv?.products?.[item.docId]?.quantity) || 0;
-        // Si el item tiene originalStock (fue añadido desde un modal con stock) y difiere del cache => posible desincronía
         if (item.originalStock !== undefined && Number(item.originalStock) !== cachedQty) {
-          needRemoteCheck = true; break;
+          inventoryIdsToCheck.add(inventoryId);
         }
-        // Si no tenemos cached entry (0) pero cart tiene cantidad -> verificar remoto
         if (!cachedInv?.products || !(item.docId in (cachedInv.products || {}))) {
-          needRemoteCheck = true; break;
+          inventoryIdsToCheck.add(inventoryId);
         }
       }
 
-      if (needRemoteCheck) {
+      if (inventoryIdsToCheck.size) {
         try {
-          const remoteSnap = await getDoc(inventoryDocRef);
-          if (remoteSnap.exists()) {
-            const remote = remoteSnap.data() || {};
-            const remoteProducts = remote.products || {};
-            for (const item of cart) {
+          const remoteInventories = await Promise.all(Array.from(inventoryIdsToCheck, async inventoryId => {
+            const snapshot = await getDoc(doc(db, 'inventories', inventoryId));
+            return [inventoryId, snapshot.exists() ? snapshot.data() : null];
+          }));
+          const remoteById = new Map(remoteInventories);
+          for (const item of cart) {
+            const inventoryId = item.purchaseInventoryId || activeInventoryId;
+            if (!remoteById.has(inventoryId)) continue;
+            const cachedInv = inventoryById.get(inventoryId) || null;
+            const remote = remoteById.get(inventoryId);
+            if (remote) {
+              const remoteProducts = remote.products || {};
               const cachedQty = Number(cachedInv?.products?.[item.docId]?.quantity) || 0;
               const remoteQty = Number(remoteProducts?.[item.docId]?.quantity) || 0;
               if (cachedQty !== remoteQty) {
-                diffs.push({ docId: item.docId, name: item.name, cachedQty, remoteQty });
+                diffs.push({ docId: item.docId, name: item.name, cachedQty, remoteQty, inventoryId });
               }
             }
           }
@@ -719,7 +878,10 @@ function Buys({ user, initialActiveInventoryId }) {
 
       if (diffs.length) {
         // Mostrar resumen y pedir confirmación
-        const lines = diffs.map(d => `${d.name || d.docId}: cache=${d.cachedQty} remoto=${d.remoteQty}`);
+        const lines = diffs.map(d => {
+          const inventoryName = inventoryById.get(d.inventoryId)?.name || d.inventoryId;
+          return `${d.name || d.docId} (${inventoryName}): cache=${d.cachedQty} remoto=${d.remoteQty}`;
+        });
         const msg = `El inventario remoto difiere del cache para algunos productos:\n${lines.join('\n')}\n\n¿Deseas continuar de todos modos?`;
         if (!window.confirm(msg)) {
           showNotification('Compra cancelada por discrepancias de inventario.', 'error');
@@ -728,10 +890,25 @@ function Buys({ user, initialActiveInventoryId }) {
         }
       }
 
-      // Build updates: increment quantities (se aplica con increment, evita lectura extra)
-      const updates = {};
+      const inventoryChanges = new Map();
       for (const item of cart) {
-        updates[`products.${item.docId}.quantity`] = increment(Number(item.quantity || 0));
+        const overrides = Array.isArray(item.inventoryQtyOverrides) ? item.inventoryQtyOverrides : [];
+        const selectedOverride = overrides.find(override =>
+          override.inventoryId === (item.purchaseInventoryId || activeInventoryId)
+        );
+        for (const override of overrides) {
+          if (!inventoryChanges.has(override.inventoryId)) inventoryChanges.set(override.inventoryId, new Map());
+          const quantity = Math.max(0, Math.trunc(Number(override.quantity) || 0));
+          const finalQuantity = override.inventoryId === (item.purchaseInventoryId || activeInventoryId)
+            ? quantity + Number(item.quantity || 0)
+            : quantity;
+          inventoryChanges.get(override.inventoryId).set(item.docId, finalQuantity);
+        }
+        if (!selectedOverride) {
+          const inventoryId = item.purchaseInventoryId || activeInventoryId;
+          if (!inventoryChanges.has(inventoryId)) inventoryChanges.set(inventoryId, new Map());
+          inventoryChanges.get(inventoryId).set(item.docId, null);
+        }
       }
 
   // Prepare remote operation as a retriable function
@@ -744,6 +921,8 @@ function Buys({ user, initialActiveInventoryId }) {
         return {
           productDocId: item.docId,
           productId: item.id ?? null,
+          inventoryId: item.purchaseInventoryId || activeInventoryId,
+          inventoryName: inventoryById.get(item.purchaseInventoryId || activeInventoryId)?.name || '',
           name: item.name,
           quantity: item.quantity,
           unitCostUSD: to2(item.cost),
@@ -778,6 +957,12 @@ function Buys({ user, initialActiveInventoryId }) {
             return;
           }
 
+          const inventoryRefs = Array.from(inventoryChanges.keys()).map(inventoryId => ({
+            inventoryId,
+            ref: doc(db, 'inventories', inventoryId)
+          }));
+          const inventorySnapshots = await Promise.all(inventoryRefs.map(inventory => tx.get(inventory.ref)));
+
           // Persist product cost changes inside the transaction so retries
           // don't re-apply them twice. If a product doc doesn't exist the
           // transaction will fail and the retry manager will handle it.
@@ -789,8 +974,27 @@ function Buys({ user, initialActiveInventoryId }) {
             }
           }
 
-          // apply inventory increments
-          tx.update(inventoryDocRef, updates);
+          inventoryRefs.forEach((inventory, index) => {
+            const snapshot = inventorySnapshots[index];
+            const productsUpdate = {};
+            const productsForNewDoc = {};
+            for (const [productDocId, desiredQuantity] of inventoryChanges.get(inventory.inventoryId)) {
+              const currentQuantity = Number(snapshot.data()?.products?.[productDocId]?.quantity) || 0;
+              const quantity = desiredQuantity === null
+                ? currentQuantity + (Number(cart.find(item => item.docId === productDocId)?.quantity) || 0)
+                : desiredQuantity;
+              if (snapshot.exists()) {
+                productsUpdate[`products.${productDocId}.quantity`] = quantity;
+              } else {
+                productsForNewDoc[productDocId] = { quantity };
+              }
+            }
+            if (snapshot.exists()) {
+              tx.update(inventory.ref, { ...productsUpdate, updatedAt: serverTimestamp() });
+            } else {
+              tx.set(inventory.ref, { products: productsForNewDoc, updatedAt: serverTimestamp() });
+            }
+          });
 
           // write buy history
           tx.set(buyRef, {
@@ -977,7 +1181,20 @@ function Buys({ user, initialActiveInventoryId }) {
 
       <AddProductButton onClick={() => setIsModalOpen(true)} />
 
-      <ProductSearchModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} onAddProduct={handleAddProductToCart} allProducts={products} inventories={inventories} activeInventoryId={activeInventoryId} onInventoryChange={handleInventoryChange} appSettings={appSettings} cart={cart} reservedMap={{}} />
+      <ProductSearchModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        onAddProduct={handleAddProductToCart}
+        onSaveProduct={handleSaveProductFromBuy}
+        onCreateBrand={handleCreateBrand}
+        allProducts={products}
+        inventories={inventories}
+        brands={brands}
+        activeInventoryId={activeInventoryId}
+        onInventoryChange={handleInventoryChange}
+        appSettings={appSettings}
+        reservedMap={{}}
+      />
 
       <ImageViewerModal isOpen={viewerOpen} onClose={() => { setViewerOpen(false); setViewerSrc(null); }} src={viewerSrc} alt="Imagen" />
     </>

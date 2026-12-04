@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import '../../Cashier/ProductSearchModal/ProductSearchModal.css';
+import './ProductSearchModalTransfers.css';
 import { createSearcher } from '../../../utils/smartSearch';
 import QtyButton from '../../UI/QtyButton';
 
@@ -289,13 +290,9 @@ function ProductSearchModalTransfers({
   };
 
   const attemptSelect = useCallback((p, destStock) => {
-    const originStock = Number(p?.stock || 0);
-    if (!p || originStock <= 0) {
-      showModalNotice('No hay stock disponible en el inventario de origen.', 'error', 1800);
-      return;
-    }
+    if (!p) return;
     openQtyDialog(p, destStock);
-  }, [openQtyDialog, showModalNotice]);
+  }, [openQtyDialog]);
   const handleBackdrop = (e) => { if (e.target === backdropRef.current) onClose(); };
 
   if (!isOpen) return null;
@@ -312,21 +309,39 @@ function ProductSearchModalTransfers({
           >{modalNotice.message}</div>
         )}
         {qtyDialog && (
-          <div className="lps-qty-overlay" role="dialog" aria-modal="true" aria-label="Seleccionar cantidad">
-            <div className={`lps-qty-panel lps-qty-panel-expanded ${wasAdjusted ? 'lps-qty-panel-error' : ''}`}>
-              <h3 className="lps-qty-title">{qtyDialog.product.name}</h3>
-              <p className="lps-qty-stock">Stock disponible: <strong>{getCurrentOriginStock()}</strong></p>
+          <div className="lps-qty-overlay transfers-qty-overlay" role="dialog" aria-modal="true" aria-label="Seleccionar cantidad">
+            <div className={`lps-qty-panel lps-qty-panel-expanded transfers-qty-panel ${wasAdjusted ? 'lps-qty-panel-error' : ''}`}>
+              <header className="transfers-editor-header">
+                <div className="transfers-editor-heading">
+                  <span className="transfers-editor-eyebrow">Preparar transferencia</span>
+                  <h3 className="lps-qty-title">{qtyDialog.product.name}</h3>
+                  <span className="transfers-editor-id">ID: {qtyDialog.product.id || qtyDialog.product.docId}</span>
+                </div>
+                <div className="transfers-stock-chip">
+                  <span>Stock en origen</span>
+                  <strong>{getCurrentOriginStock()}</strong>
+                </div>
+              </header>
               
-              <div className="lps-qty-control">
-                <QtyButton variant="minus" onClick={() => changeQuantity(-1)} ariaLabel="Restar" disabled={qtyDialog.quantity <= 1} />
-                <input ref={qtyInputRef} className={`lps-qty-input ${wasAdjusted ? 'lps-qty-input-adjusted' : ''}`} type="text" inputMode="numeric" placeholder="1" min="1" value={qtyInputValue} onChange={(e) => setQuantityFromInput(e.target.value)} />
-                <QtyButton variant="plus" onClick={() => changeQuantity(1)} ariaLabel="Sumar" disabled={false} />
-              </div>
+              <section className="transfers-editor-section transfers-quantity-section">
+                <div className="transfers-section-heading">
+                  <div>
+                    <h4>Cantidad a transferir</h4>
+                    <p>Indica cuántas unidades mover entre inventarios.</p>
+                  </div>
+                  <span className="transfers-inventory-chip">{activeInventory?.name || 'Origen'} <span>→</span> {destInventory?.name || 'Destino'}</span>
+                </div>
+                <div className="transfers-quantity-control">
+                  <QtyButton variant="minus" onClick={() => changeQuantity(-1)} ariaLabel="Restar" disabled={qtyDialog.quantity <= 1} />
+                  <input ref={qtyInputRef} className={`lps-qty-input ${wasAdjusted ? 'lps-qty-input-adjusted' : ''}`} type="text" inputMode="numeric" placeholder="1" min="1" value={qtyInputValue} onChange={(e) => setQuantityFromInput(e.target.value)} />
+                  <QtyButton variant="plus" onClick={() => changeQuantity(1)} ariaLabel="Sumar" disabled={false} />
+                </div>
+              </section>
 
               {/* Estimated totals for transfers: cuánto sumas y cuánto costará */}
-              <div className="lps-qty-estimate" style={{ marginTop: '0.6rem', color: 'var(--c-text-dim)', fontSize: '0.95rem' }}>
+              <div className="lps-qty-estimate transfers-qty-estimate">
                 {wasAdjusted && (
-                  <div style={{ color: 'var(--c-danger)', fontSize: '0.9rem', fontWeight: 600, marginBottom: '0.5rem', padding: '0.5rem', background: 'rgba(239, 68, 68, 0.1)', borderRadius: '6px', borderLeft: '3px solid var(--c-danger)' }}>
+                  <div className="transfers-stock-warning">
                     ⚠️ La cantidad ({qtyDialog.quantity}) excede el stock disponible ({getCurrentOriginStock()})
                   </div>
                 )}
@@ -337,16 +352,20 @@ function ProductSearchModalTransfers({
                   const originCurrent = getCurrentOriginStock();
                   const originAfter = Math.max(0, originCurrent - qty);
                   return (
-                    <div>
-                      <div>Se añadirán: <strong>{qty}</strong> unidad{qty === 1 ? '' : 'es'}</div>
-                      <div>
-                        Total en destino tras la transferencia: <strong style={{ marginLeft: '0.4rem' }}>{destAfter}</strong> unidad{destAfter === 1 ? '' : 'es'}
+                    <div className="transfers-summary-grid">
+                      <div className="transfers-summary-card">
+                        <span>Se transferirán</span>
+                        <strong>{qty} <small>unidad{qty === 1 ? '' : 'es'}</small></strong>
                       </div>
-                      <div style={{ color: 'var(--c-text-dim)', fontSize: '0.9rem', marginTop: '0.25rem' }}>
-                        ({destBefore} actuales + {qty} por transferir)
+                      <div className="transfers-summary-card">
+                        <span>Total en destino</span>
+                        <strong>{destAfter} <small>unidad{destAfter === 1 ? '' : 'es'}</small></strong>
+                        <small>{destBefore} actuales + {qty} por transferir</small>
                       </div>
-                      <div style={{ fontSize: '0.85rem', marginTop: '0.4rem', color: 'var(--c-text-dim)' }}>
-                        Quedará <strong>{originAfter}</strong> en {activeInventory?.name || 'origen'}
+                      <div className="transfers-summary-card">
+                        <span>Quedará en origen</span>
+                        <strong>{originAfter} <small>unidad{originAfter === 1 ? '' : 'es'}</small></strong>
+                        <small>{activeInventory?.name || 'Inventario de origen'}</small>
                       </div>
                     </div>
                   );
@@ -354,8 +373,13 @@ function ProductSearchModalTransfers({
               </div>
 
               {/* Sección de precios */}
-              <div className="lps-qty-prices-section">
-                <div className="lps-qty-section-title">Ajustar Precios</div>
+              <section className="lps-qty-prices-section transfers-editor-section">
+                <div className="transfers-section-heading">
+                  <div>
+                    <h4>Ajustar precios</h4>
+                    <p>Actualiza costo y precio durante la transferencia.</p>
+                  </div>
+                </div>
                 <div className="lps-qty-prices-grid">
                   <div className="lps-qty-price-field">
                     <label>Costo ($)</label>
@@ -397,11 +421,16 @@ function ProductSearchModalTransfers({
                     <span className="lps-qty-adjusted-value">{adjustedPriceDisplay.fullLabel}</span>
                   </div>
                 )}
-              </div>
+              </section>
 
               {/* Sección de cantidades por inventario */}
-              <div className="lps-qty-inventories-section">
-                <div className="lps-qty-section-title">Ajustar Cantidades en Inventarios</div>
+              <section className="lps-qty-inventories-section transfers-editor-section">
+                <div className="transfers-section-heading">
+                  <div>
+                    <h4>Ajustar existencias</h4>
+                    <p>Configura las cantidades base de ambos inventarios.</p>
+                  </div>
+                </div>
                 <div className="lps-qty-inventories-grid">
                   <div className="lps-qty-inventory-field">
                     <label>{activeInventory?.name || 'Origen'}</label>
@@ -424,12 +453,12 @@ function ProductSearchModalTransfers({
                     />
                   </div>
                 </div>
-              </div>
+              </section>
 
-              <div className="lps-qty-actions">
-                <button type="button" className="lps-btn secondary" onClick={closeQtyDialog}>Cancelar</button>
-                <button type="button" className="lps-btn primary" onClick={confirmAddQuantity} disabled={qtyDialog.quantity < 1 || confirmingRef.current || wasAdjusted}>Añadir {qtyDialog.quantity}</button>
-              </div>
+              <footer className="transfers-editor-actions">
+                <button type="button" className="transfers-cancel-button" onClick={closeQtyDialog}>Cancelar</button>
+                <button type="button" className="transfers-submit-button" onClick={confirmAddQuantity} disabled={qtyDialog.quantity < 1 || confirmingRef.current || wasAdjusted}>Añadir {qtyDialog.quantity}</button>
+              </footer>
             </div>
           </div>
         )}
@@ -516,7 +545,7 @@ const ProductRow = React.memo(function ProductRow({ product, adjusted, focused, 
   const baseVal = product.cost !== undefined ? Number(product.cost) : origPrice;
   const hasStock = Number(product.stock || 0) > 0;
   return (
-    <div data-row-index={index} className={'lps-row' + (focused ? ' focused' : '') + (hasStock ? '' : ' no-stock')} role="option" aria-selected={focused} tabIndex={hasStock && focused ? 0 : -1} onClick={hasStock ? onSelect : undefined} onKeyDown={hasStock ? handleKey : undefined}>
+    <div data-row-index={index} className={'lps-row' + (focused ? ' focused' : '') + (hasStock ? '' : ' no-stock')} role="option" aria-selected={focused} tabIndex={focused ? 0 : -1} onClick={onSelect} onKeyDown={handleKey}>
       <div className="lps-thumb" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {(product.thumbnailWebp || product.thumbnail || product.image) ? (
           <img

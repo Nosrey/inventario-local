@@ -10,6 +10,14 @@ import { db } from '../../firebase.js';
 
 function Transfers({ user }) {
   const { products, inventories, settings } = useData();
+  useEffect(() => {
+    document.body.classList.add('app-theme-active');
+    document.documentElement.classList.add('app-theme-active');
+    return () => {
+      document.body.classList.remove('app-theme-active');
+      document.documentElement.classList.remove('app-theme-active');
+    };
+  }, []);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [items, setItems] = useState([]); // reserved items for transfer
   const [fromInventoryId, setFromInventoryId] = useState(inventories?.[0]?.id || '');

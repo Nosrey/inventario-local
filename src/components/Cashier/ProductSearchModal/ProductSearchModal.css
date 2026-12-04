@@ -1,12 +1,12 @@
 /* Variables (fallbacks si no hay design system) */
 :root {
-  --lps-bg: var(--pico-background, #ffffff);
-  --lps-surface: var(--pico-card-background, #ffffff);
-  --lps-border: var(--pico-muted-border-color, #d3d6db);
-  --lps-border-strong: #b8bcc2;
-  --lps-text: var(--pico-color, #1d232b);
-  --lps-text-dim: var(--pico-secondary-color, #5d6470);
-  --lps-primary: var(--pico-primary, #2563eb);
+  --lps-bg: var(--c-bg, #f5f8fc);
+  --lps-surface: var(--c-surface, #ffffff);
+  --lps-border: var(--c-border, #d5e0ec);
+  --lps-border-strong: var(--c-border, #b8bcc2);
+  --lps-text: var(--c-text, #17263a);
+  --lps-text-dim: var(--c-text-dim, #64758b);
+  --lps-primary: var(--c-accent, #2879d0);
   --lps-danger: #dc2626;
   --lps-radius: 14px;
   --lps-focus-ring: 0 0 0 2px color-mix(in srgb, var(--lps-primary) 50%, transparent);
@@ -17,13 +17,13 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --lps-bg: var(--pico-background, #121418);
-    --lps-surface: var(--pico-card-background, #1c1f23);
-    --lps-border: var(--pico-muted-border-color, #2e343b);
-    --lps-border-strong: #41484f;
-    --lps-text: var(--pico-color, #f5f7fa);
-    --lps-text-dim: var(--pico-secondary-color, #9aa2ad);
-    --lps-primary: var(--pico-primary, #3b82f6);
+    --lps-bg: var(--c-bg, #080d16);
+    --lps-surface: var(--c-surface, #0e1624);
+    --lps-border: var(--c-border, #263a55);
+    --lps-border-strong: var(--c-border, #263a55);
+    --lps-text: var(--c-text, #f2f6fc);
+    --lps-text-dim: var(--c-text-dim, #9cacc1);
+    --lps-primary: var(--c-accent, #4b9dff);
     color-scheme: dark;
   }
 }
@@ -31,14 +31,26 @@
 /* Soporte para data-theme oscuro explícito */
 :root[data-theme='dark'],
 [data-theme='dark'] {
-  --lps-bg: var(--pico-background, #121418);
-  --lps-surface: var(--pico-card-background, #1c1f23);
-  --lps-border: var(--pico-muted-border-color, #2e343b);
-  --lps-border-strong: #41484f;
-  --lps-text: var(--pico-color, #f5f7fa);
-  --lps-text-dim: var(--pico-secondary-color, #9aa2ad);
-  --lps-primary: var(--pico-primary, #3b82f6);
+  --lps-bg: var(--c-bg, #080d16);
+  --lps-surface: var(--c-surface, #0e1624);
+  --lps-border: var(--c-border, #263a55);
+  --lps-border-strong: var(--c-border, #385576);
+  --lps-text: var(--c-text, #f2f6fc);
+  --lps-text-dim: var(--c-text-dim, #9cacc1);
+  --lps-primary: var(--c-accent, #4b9dff);
   color-scheme: dark;
+}
+
+:root[data-theme='light'],
+[data-theme='light'] {
+  --lps-bg: var(--c-bg, #f5f8fc);
+  --lps-surface: var(--c-surface, #ffffff);
+  --lps-border: var(--c-border, #d5e0ec);
+  --lps-border-strong: var(--c-border, #d5e0ec);
+  --lps-text: var(--c-text, #17263a);
+  --lps-text-dim: var(--c-text-dim, #64758b);
+  --lps-primary: var(--c-accent, #2879d0);
+  color-scheme: light;
 }
 
 /* Coloca esto cerca del inicio (o en tu global). Añadimos capa para toasts */
@@ -342,7 +354,7 @@
 }
 
 .lps-row.no-stock {
-  cursor: default;
+  cursor: pointer;
 }
 
 /* Thumbnail */
@@ -484,6 +496,125 @@
   background: color-mix(in srgb, var(--lps-primary) 12%, transparent);
   border-color: var(--lps-primary);
   outline: none;
+}
+
+/* Cashier product search: shared midnight / blue visual palette */
+.cashier-product-search {
+  --lps-bg: var(--c-bg);
+  --lps-surface: var(--c-surface);
+  --lps-border: var(--c-border);
+  --lps-border-strong: var(--c-border);
+  --lps-text: var(--c-text);
+  --lps-text-dim: var(--c-text-dim);
+  --lps-primary: var(--c-accent);
+  --lps-danger: var(--c-danger);
+  --lps-focus-ring: 0 0 0 3px var(--c-blue-soft);
+  border-color: var(--c-blue-border);
+  background: var(--lps-bg);
+  box-shadow: var(--c-panel-shadow), 0 0 0 1px var(--c-blue-soft);
+}
+
+.cashier-product-search-backdrop {
+  background: var(--c-backdrop);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+}
+
+.cashier-product-search .lps-header {
+  background: var(--c-header-soft);
+}
+
+.cashier-product-search .lps-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.cashier-product-search .lps-smart-search-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  min-height: 36px;
+  padding: 0.38rem 0.65rem;
+  border: 1px solid var(--lps-border);
+  border-radius: 999px;
+  background: var(--c-blue-soft);
+  color: var(--lps-text-dim);
+  font-size: 0.76rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background var(--lps-transition), border-color var(--lps-transition), color var(--lps-transition);
+}
+
+.cashier-product-search .lps-smart-search-toggle.is-enabled {
+  border-color: var(--c-blue-border-strong);
+  background: var(--c-blue-soft);
+  color: var(--c-accent);
+}
+
+.cashier-product-search .lps-smart-search-toggle input {
+  width: 0.95rem;
+  height: 0.95rem;
+  margin: 0;
+  accent-color: var(--lps-primary);
+}
+
+.cashier-product-search .lps-close:hover,
+.cashier-product-search .lps-close:focus-visible {
+  background: var(--c-blue-soft);
+  color: var(--c-accent);
+}
+
+.cashier-product-search .lps-filters {
+  background: linear-gradient(180deg, var(--lps-surface), var(--lps-bg));
+}
+
+.cashier-product-search .lps-input,
+.cashier-product-search .lps-select {
+  border-color: var(--lps-border);
+  background: var(--c-surface-alt);
+  color: var(--lps-text);
+}
+
+.cashier-product-search .lps-input:focus,
+.cashier-product-search .lps-select:focus {
+  border-color: var(--lps-primary);
+  box-shadow: var(--lps-focus-ring);
+}
+
+.cashier-product-search .lps-row::before {
+  background: var(--c-surface);
+}
+
+.cashier-product-search .lps-row:hover::before,
+.cashier-product-search .lps-row.focused::before {
+  border-color: var(--c-blue-border-strong);
+  background: var(--c-surface-alt);
+}
+
+.cashier-product-search .lps-footer {
+  background: var(--c-bg);
+}
+
+.cashier-product-search .lps-btn.primary {
+  border-color: #4b9dff;
+  background: linear-gradient(135deg, #2879d0, #4b9dff);
+  color: #fff;
+}
+
+.cashier-product-search .lps-btn.primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #3589e4, #69b4ff);
+}
+
+.cashier-product-search .lps-qty-overlay {
+  background: var(--c-backdrop);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+}
+
+.cashier-product-search .lps-qty-panel {
+  border-color: var(--lps-border);
+  background: var(--c-surface);
 }
 
 /* Mobile ajustes */

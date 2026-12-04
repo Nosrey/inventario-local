@@ -1,7 +1,19 @@
+@import '../../styles/designTokens.css';
+
 .history-wrapper {
   padding: 1.5rem 1rem 3rem;
   max-width: 1400px;
   margin: 0 auto;
+  color: var(--c-text);
+  background: var(--c-page-bg);
+  --pico-background: var(--c-page-bg);
+  --pico-card-background: var(--c-surface);
+  --pico-card-background-color: var(--c-surface);
+  --pico-muted-border-color: var(--c-border);
+  --pico-color: var(--c-text);
+  --pico-muted-color: var(--c-text-dim);
+  --pico-primary: var(--c-accent);
+  --pico-primary-inverse: #ffffff;
 }
 
 /* Sells: 9 columns (incl. Método) */
@@ -76,9 +88,9 @@
 .history-row.mode-transfers .items-table { width: 100%; font-size: .85rem; }
 .history-row.mode-transfers .items-table th,
 .history-row.mode-transfers .items-table td { padding: .6rem .8rem; }
-.history-row.mode-transfers .items-table th { font-size: .95rem; background: transparent; border-bottom: 2px solid rgba(255,255,255,0.03); }
+.history-row.mode-transfers .items-table th { font-size: .95rem; background: transparent; border-bottom: 2px solid var(--c-border-soft); }
 .history-row.mode-transfers .items-table td { border: none; background: transparent; color: var(--pico-color); }
-.history-row.mode-transfers .items-table tbody tr { border-bottom: 1px dashed rgba(255,255,255,0.03); }
+.history-row.mode-transfers .items-table tbody tr { border-bottom: 1px dashed var(--c-border-soft); }
 
 /* Heading-like labels inside the transfer detail */
 .history-row.mode-transfers .transfer-detail > div { text-align: center; font-weight: 700; font-size: 1rem; margin-bottom: .4rem; }
@@ -98,7 +110,8 @@
 .history-table-head {
   font-size: .78rem;
   font-weight: 600;
-  background: var(--pico-muted-border-color);
+  color: var(--c-text);
+  background: var(--c-surface-alt);
   padding: 0;
 }
 .history-row {
@@ -193,7 +206,7 @@
   .summary-more-btn-wrap { display: flex; align-items: center; }
   .summary-more-btn-wrap .outline { padding: .35rem .5rem; font-size: .86rem; }
   /* when compacting we hide some stats (handled earlier); make the button visually subtle */
-  .summary-more-btn-wrap .outline { background: transparent; border: 1px solid rgba(255,255,255,0.04); color: var(--pico-color); border-radius: 6px; }
+  .summary-more-btn-wrap .outline { background: transparent; border: 1px solid var(--c-border); color: var(--c-text); border-radius: 6px; }
 }
 
 /* Make the button border contrast in light mode: use a darker subtle border, overridden in dark mode below */
@@ -204,7 +217,7 @@
 
 @media (prefers-color-scheme: dark) {
   .summary-more-btn-wrap .outline {
-    border-color: rgba(255,255,255,0.08) !important;
+    border-color: var(--c-border) !important;
   }
 }
 .history-filters {
@@ -279,11 +292,11 @@
   position: relative;
 }
 .history-row:nth-child(even) {
-  background: rgba(0,0,0,.02);
+  background: color-mix(in srgb, var(--c-surface-alt) 64%, var(--c-surface));
 }
 .history-row.open {
-  background: rgba(0,0,0,.035);
-  box-shadow: 0 6px 18px rgba(0,0,0,0.04);
+  background: var(--c-blue-soft);
+  box-shadow: 0 6px 18px var(--c-border-soft);
 }
 .h-col {
   display: flex;
@@ -335,23 +348,23 @@
 .pm-efectivo { background: #f59e0b25; color: #b45309; }
 /* Estilos para ventas reembolsadas */
 .history-row.refunded {
-  background: rgba(220,38,38,0.04);
-  color: #881b1b;
+  background: color-mix(in srgb, var(--c-danger) 8%, var(--c-surface));
+  color: var(--c-danger);
 }
 .refunded-badge {
   margin-left: .5rem;
   display: inline-block;
   padding: .15rem .45rem;
   border-radius: 6px;
-  background: rgba(220,38,38,0.12);
-  color: #7f1d1d;
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
   font-weight: 700;
   font-size: .65rem;
 }
 .refunded-label {
   padding: .25rem .5rem;
-  background: rgba(220,38,38,0.08);
-  color: #7f1d1d;
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
   border-radius: 6px;
   font-weight: 600;
   font-size: .75rem;
@@ -359,8 +372,8 @@
 
 /* Botón de peligro */
 .outline.danger {
-  border-color: rgba(220,38,38,0.6);
-  color: #9b1f1f;
+  border-color: var(--c-danger);
+  color: var(--c-danger);
   background: transparent;
 }
 .outline.danger:disabled {
@@ -388,7 +401,7 @@
 }
 .sale-meta .notes {
   flex: 1 1 100%;
-  background: rgba(0,0,0,.04);
+  background: var(--c-surface-alt);
   padding: .4rem .5rem;
   border-radius: 6px;
   font-size: .65rem;
@@ -436,7 +449,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0,0,0,0.45);
+  background: var(--c-backdrop);
   z-index: 1500;
   padding: 1rem;
 }
@@ -444,11 +457,11 @@
 .history-wrapper .modal {
   width: 100%;
   max-width: 520px;
-  background: var(--pico-background, #fff);
-  color: var(--pico-color, #111);
+  background: var(--c-surface);
+  color: var(--c-text);
   border-radius: 10px;
   padding: 1rem 1.1rem;
-  box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+  box-shadow: var(--c-panel-shadow);
   outline: none;
   /* asegurar que no cambie el flujo de otros componentes */
   display: block;
@@ -462,7 +475,7 @@
 .history-wrapper .modal-body {
   margin: 0 0 .8rem;
   font-size: .95rem;
-  color: var(--pico-muted-color, #444);
+  color: var(--c-text-dim);
 }
 
 .history-wrapper .modal-actions {
@@ -479,12 +492,12 @@
 /* Dark mode support (scoped) */
 @media (prefers-color-scheme: dark) {
   .history-wrapper .modal {
-    background: #0b1220;
-    color: #e6eef8;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.7);
+    background: var(--c-surface);
+    color: var(--c-text);
+    box-shadow: var(--c-panel-shadow);
   }
-  .history-wrapper .modal-body { color: #c7d6e8; }
-  .history-wrapper .modal-overlay { background: rgba(0,0,0,0.6); }
+  .history-wrapper .modal-body { color: var(--c-text-dim); }
+  .history-wrapper .modal-overlay { background: var(--c-backdrop); }
 }
 
 /* Mobile tweaks (scoped) */
@@ -520,5 +533,312 @@
   }
   .history-table-head, .history-row {
     min-width: 920px;
+  }
+}
+
+@media (max-width: 720px) {
+  .history-wrapper {
+    padding: 1rem .75rem 2rem;
+  }
+
+  .history-wrapper > .history-header {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: .75rem;
+    margin-bottom: 1rem;
+  }
+
+  .history-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem;
+    align-items: stretch;
+  }
+
+  .history-summary > div:not(.summary-more-btn-wrap) {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: .2rem;
+    padding: .65rem .75rem;
+    border: 1px solid var(--c-border);
+    border-radius: 10px;
+    background: var(--c-surface);
+  }
+
+  .history-summary > div:first-child {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .history-summary > div:first-child select {
+    width: auto;
+    min-width: 150px;
+    max-width: 65%;
+  }
+
+  .history-summary > div strong {
+    font-size: .98rem;
+    overflow-wrap: anywhere;
+  }
+
+  .history-summary > div span {
+    margin-top: 0;
+    font-size: .72rem;
+  }
+
+  .summary-more-btn-wrap {
+    display: none !important;
+  }
+
+  .history-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .65rem;
+    padding: .75rem;
+    background: var(--c-surface);
+    border-color: var(--c-border);
+  }
+
+  .history-filters .filter-group {
+    width: auto;
+    min-width: 0;
+  }
+
+  .history-filters .filter-group.grow,
+  .history-filters .filter-group.actions {
+    grid-column: 1 / -1;
+  }
+
+  .history-filters .filter-group input,
+  .history-filters .filter-group select,
+  .history-filters .filter-group button {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .history-table-wrapper {
+    overflow: visible;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .history-table-head {
+    display: none !important;
+  }
+
+  .history-row.mode-sells,
+  .history-row.mode-buys,
+  .history-row.mode-transfers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .65rem .8rem;
+    min-width: 0;
+    margin: .65rem 0;
+    padding: .85rem;
+    border: 1px solid var(--c-border);
+    border-radius: 12px;
+    background: var(--c-surface);
+    color: var(--c-text);
+    text-align: left;
+    box-shadow: 0 4px 14px var(--c-border-soft);
+  }
+
+  .history-row:nth-child(even) {
+    background: var(--c-surface);
+  }
+
+  .history-row.open {
+    border-color: var(--c-accent);
+    background: var(--c-surface);
+  }
+
+  .history-row.refunded {
+    background: color-mix(in srgb, var(--c-danger) 8%, var(--c-surface));
+  }
+
+  .history-row .h-col {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: .2rem;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: .84rem;
+    line-height: 1.3;
+  }
+
+  .history-row .h-col::before {
+    color: var(--c-text-dim);
+    font-size: .64rem;
+    font-weight: 700;
+    letter-spacing: .06em;
+    line-height: 1.2;
+    text-transform: uppercase;
+  }
+
+  .history-row .h-col.date { grid-column: 1; }
+  .history-row .h-col.date::before { content: "Fecha"; }
+  .history-row .h-col.customer { grid-column: 1 / -1; }
+  .history-row.mode-sells .h-col.customer::before { content: "Cliente"; }
+  .history-row.mode-buys .h-col.customer::before,
+  .history-row.mode-transfers .h-col.customer::before { content: "Usuario"; }
+  .history-row .h-col.inv { grid-column: 1 / -1; }
+  .history-row .h-col.inv::before { content: "Inventario"; }
+  .history-row.mode-sells .h-col.method { grid-column: 1 / -1; }
+  .history-row.mode-sells .h-col.method::before { content: "Método"; }
+  .history-row.mode-buys .h-col.method { display: none; }
+  .history-row .h-col.lines { grid-column: 1; }
+  .history-row .h-col.lines::before { content: "Líneas"; }
+  .history-row .h-col.items { grid-column: 2; }
+  .history-row .h-col.items::before { content: "Ítems"; }
+  .history-row .h-col.totalbs { grid-column: 1; }
+  .history-row .h-col.totalbs::before { content: "Total Bs"; }
+  .history-row .h-col.totalusd { grid-column: 2; }
+  .history-row .h-col.totalusd::before { content: "Total USD"; }
+
+  .history-row .h-col.expand {
+    position: absolute;
+    top: .65rem;
+    right: .65rem;
+    display: flex;
+    width: 2.25rem;
+    height: 2.25rem;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .history-row .h-col.date {
+    min-height: 2.25rem;
+    padding-right: 2.5rem;
+    justify-content: center;
+  }
+
+  .history-row .sale-details {
+    grid-column: 1 / -1;
+    min-width: 0;
+    margin-top: .1rem;
+    padding: .75rem;
+    border-color: var(--c-border);
+    border-radius: 10px;
+    background: var(--c-page-bg);
+  }
+
+  .history-row .sale-meta {
+    flex-direction: column;
+    align-items: stretch;
+    gap: .55rem;
+    font-size: .78rem;
+  }
+
+  .history-row .sale-meta > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .history-row .sale-meta > div:last-child {
+    margin-left: 0 !important;
+    align-items: flex-start !important;
+    flex-wrap: wrap;
+  }
+
+  .history-row .items-table {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow: visible;
+    white-space: normal;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  .history-row .items-table thead {
+    display: none;
+  }
+
+  .history-row .items-table tbody {
+    display: grid;
+    gap: .6rem;
+  }
+
+  .history-row .items-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .55rem .65rem;
+    min-width: 0;
+    padding: .7rem;
+    border: 1px solid var(--c-border);
+    border-radius: 9px;
+    background: var(--c-surface);
+  }
+
+  .history-row .items-table td {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: .2rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--c-text);
+    font-size: .78rem;
+    line-height: 1.35;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .history-row .items-table td::before {
+    color: var(--c-text-dim);
+    font-family: inherit;
+    font-size: .62rem;
+    font-weight: 700;
+    letter-spacing: .05em;
+    line-height: 1.2;
+    text-transform: uppercase;
+    white-space: normal;
+  }
+
+  .history-row .items-table td:first-child {
+    grid-column: 1 / -1;
+    color: var(--c-text);
+    font-size: .9rem;
+    font-weight: 700;
+  }
+
+  .history-row .items-table td:first-child::before { content: "Producto"; }
+  .history-row .items-table td:nth-child(2)::before { content: "Cantidad"; }
+  .history-row .items-table.mode-sells td:nth-child(3)::before,
+  .history-row .items-table.mode-buys td:nth-child(3)::before { content: "USD unitario"; }
+  .history-row .items-table.mode-sells td:nth-child(4)::before,
+  .history-row .items-table.mode-buys td:nth-child(4)::before { content: "Bs unitario"; }
+  .history-row .items-table.mode-sells td:nth-child(5)::before,
+  .history-row .items-table.mode-buys td:nth-child(5)::before { content: "Subtotal Bs"; }
+  .history-row .items-table.mode-sells td:nth-child(6)::before,
+  .history-row .items-table.mode-buys td:nth-child(6)::before { content: "Subtotal USD"; }
+  .history-row .items-table.mode-transfers td:nth-child(3)::before { content: "Origen antes → después"; }
+  .history-row .items-table.mode-transfers td:nth-child(4)::before { content: "Destino antes → después"; }
+
+  .history-row .items-table.mode-transfers td:nth-child(3),
+  .history-row .items-table.mode-transfers td:nth-child(4) {
+    font-family: inherit;
+    white-space: normal;
+  }
+
+  .history-row .items-table td {
+    overflow-wrap: anywhere;
+  }
+
+  .history-row.mode-transfers.open .sale-details {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

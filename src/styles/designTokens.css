@@ -1,0 +1,87 @@
+:root {
+  color-scheme: light;
+  --c-bg: #f5f8fc;
+  --c-page-bg: #edf2f8;
+  --c-surface: #ffffff;
+  --c-surface-alt: #f2f6fb;
+  --c-border: #d5e0ec;
+  --c-border-soft: rgba(40,70,105,.14);
+  --c-text: #17263a;
+  --c-text-dim: #64758b;
+  --c-accent: #2879d0;
+  --c-accent-rgb: 40 121 208;
+  --c-blue-soft: rgba(40,121,208,.1);
+  --c-danger: #c83b45;
+  --c-warning-text: #a42c38;
+  --c-danger-border: rgba(200,59,69,.36);
+  --c-danger-soft: rgba(200,59,69,.08);
+  --c-backdrop: rgba(20,35,55,.42);
+  --c-panel-shadow: 0 24px 80px rgba(30,52,80,.2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --c-bg: #080d16;
+    --c-page-bg: #050912;
+    --c-surface: #0e1624;
+    --c-surface-alt: #121e30;
+    --c-border: #263a55;
+    --c-border-soft: rgba(148,174,207,.16);
+    --c-text: #f2f6fc;
+    --c-text-dim: #9cacc1;
+    --c-accent: #4b9dff;
+    --c-accent-rgb: 75 157 255;
+    --c-blue-soft: rgba(75,157,255,.12);
+    --c-danger: #ef6262;
+    --c-warning-text: #ff9a9a;
+    --c-danger-border: rgba(239,98,98,.3);
+    --c-danger-soft: rgba(239,98,98,.1);
+    --c-backdrop: rgba(3,7,13,.78);
+    --c-panel-shadow: 0 24px 80px rgba(0,0,0,.58);
+  }
+}
+
+:root[data-theme="light"],
+[data-theme="light"] {
+  color-scheme: light;
+  --c-bg: #f5f8fc;
+  --c-page-bg: #edf2f8;
+  --c-surface: #ffffff;
+  --c-surface-alt: #f2f6fb;
+  --c-border: #d5e0ec;
+  --c-border-soft: rgba(40,70,105,.14);
+  --c-text: #17263a;
+  --c-text-dim: #64758b;
+  --c-accent: #2879d0;
+  --c-accent-rgb: 40 121 208;
+  --c-blue-soft: rgba(40,121,208,.1);
+  --c-danger: #c83b45;
+  --c-warning-text: #a42c38;
+  --c-danger-border: rgba(200,59,69,.36);
+  --c-danger-soft: rgba(200,59,69,.08);
+  --c-backdrop: rgba(20,35,55,.42);
+  --c-panel-shadow: 0 24px 80px rgba(30,52,80,.2);
+}
+
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  color-scheme: dark;
+  --c-bg: #080d16;
+  --c-page-bg: #050912;
+  --c-surface: #0e1624;
+  --c-surface-alt: #121e30;
+  --c-border: #263a55;
+  --c-border-soft: rgba(148,174,207,.16);
+  --c-text: #f2f6fc;
+  --c-text-dim: #9cacc1;
+  --c-accent: #4b9dff;
+  --c-accent-rgb: 75 157 255;
+  --c-blue-soft: rgba(75,157,255,.12);
+  --c-danger: #ef6262;
+  --c-warning-text: #ff9a9a;
+  --c-danger-border: rgba(239,98,98,.3);
+  --c-danger-soft: rgba(239,98,98,.1);
+  --c-backdrop: rgba(3,7,13,.78);
+  --c-panel-shadow: 0 24px 80px rgba(0,0,0,.58);
+}

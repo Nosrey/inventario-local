@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { doc, setDoc, writeBatch, runTransaction, deleteDoc, deleteField, serverTimestamp, getDoc, getDocFromServer, collection, addDoc, query, where, getDocs } from 'firebase/firestore';
+import { doc, setDoc, writeBatch, runTransaction, deleteDoc, deleteField, serverTimestamp, getDoc, getDocFromServer, collection, addDoc, query, where, getDocs, orderBy, limit, startAfter, Timestamp } from 'firebase/firestore';
 import { getStorage, ref as storageRef, uploadBytesResumable, uploadBytes, getDownloadURL, deleteObject, ref as refFromPath, listAll } from 'firebase/storage';
 import { db } from '../../firebase.js';
 import { useData } from '../../context/DataProvider.jsx';
@@ -13,6 +13,124 @@ import './Inventory.css';
 import '../Cashier/ProductSearchModal/ProductSearchModal.css';
 import ImageViewerModal from '../ImageViewerModal/ImageViewerModal.js';
 import _ from 'lodash';
+
+const LOW_STOCK_MAX = 5;
+const SALES_PAGE_SIZE = 300;
+const SALES_DOC_CAP = 3000;
+const FILTERS_STORAGE_KEY = 'inventory:filters';
+
+const DEFAULT_FILTERS = {
+  noPhoto: false,
+  stockZero: false,
+  stockLow: false,
+  withStock: false,
+  brandId: 'all',
+  sortBy: 'id',
+  salesPeriod: 90,
+};
+
+function loadStoredFilters() {
+  try {
+    const raw = localStorage.getItem(FILTERS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_FILTERS };
+    const parsed = JSON.parse(raw);
+    const period = Number(parsed.salesPeriod);
+    return {
+      ...DEFAULT_FILTERS,
+      ...parsed,
+      salesPeriod: period === 30 ? 30 : 90,
+    };
+  } catch {
+    return { ...DEFAULT_FILTERS };
+  }
+}
+
+function persistFilters(next) {
+  try { localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(next)); } catch { }
+}
+
+function soldAtMs(ts) {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  const d = ts instanceof Date ? ts : new Date(ts);
+  const n = d.getTime();
+  return Number.isFinite(n) ? n : 0;
+}
+
+function hasProductPhoto(product) {
+  return !!(product?.image || product?.thumbnail || product?.thumbnailWebp);
+}
+
+async function fetchSalesCounts(periodDays) {
+  const startMs = Date.now() - Number(periodDays) * 24 * 60 * 60 * 1000;
+  const startTs = Timestamp.fromMillis(startMs);
+  const colRef = collection(db, 'history', 'main', 'sells');
+  const counts = Object.create(null);
+  let cursor = null;
+  let loaded = 0;
+  let useRange = true;
+
+  while (loaded < SALES_DOC_CAP) {
+    const clauses = [];
+    if (useRange) clauses.push(where('soldAt', '>=', startTs));
+    clauses.push(orderBy('soldAt', 'desc'));
+    if (cursor) clauses.push(startAfter(cursor));
+    clauses.push(limit(SALES_PAGE_SIZE));
+
+    let snap;
+    try {
+      snap = await getDocs(query(colRef, ...clauses));
+    } catch (e) {
+      if (useRange) {
+        useRange = false;
+        cursor = null;
+        loaded = 0;
+        Object.keys(counts).forEach((k) => { delete counts[k]; });
+        continue;
+      }
+      console.warn('fetchSalesCounts failed', e?.message || e);
+      break;
+    }
+
+    if (snap.empty) break;
+
+    let passedPeriod = false;
+    snap.forEach((docSnap) => {
+      if (passedPeriod) return;
+      const data = docSnap.data() || {};
+      const ms = soldAtMs(data.soldAt);
+      if (ms && ms < startMs) {
+        passedPeriod = true;
+        return;
+      }
+      if (data.refunded) return;
+      const items = Array.isArray(data.items) ? data.items : [];
+      for (const item of items) {
+        const id = item.productDocId;
+        if (!id) continue;
+        counts[id] = (counts[id] || 0) + (Number(item.quantity) || 0);
+      }
+    });
+
+    loaded += snap.size;
+    cursor = snap.docs[snap.docs.length - 1];
+    if (passedPeriod || snap.size < SALES_PAGE_SIZE) break;
+  }
+
+  return counts;
+}
+
+function countActiveFilters(filters) {
+  let n = 0;
+  if (filters.noPhoto) n += 1;
+  if (filters.stockZero) n += 1;
+  if (filters.stockLow) n += 1;
+  if (filters.withStock) n += 1;
+  if (filters.brandId && filters.brandId !== 'all') n += 1;
+  if (filters.sortBy && filters.sortBy !== 'id') n += 1;
+  return n;
+}
 
 // Eliminamos listeners locales: usamos el contexto global
 function Inventory({ user }) {
@@ -72,42 +190,86 @@ function Inventory({ user }) {
   const [selectedInventoryId, setSelectedInventoryId] = useState('total');
   const [productToEdit, setProductToEdit] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [viewMode, setViewMode] = useState('grid'); // ← defecto ahora: cuadrícula
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerSrc, setViewerSrc] = useState(null);
-
-  // Responsive row height for react-window list (desktop: compact 45px, mobile: taller ~140px)
-  const [listRowHeight, setListRowHeight] = useState(45);
-  useEffect(() => {
-    const update = () => {
-      const w = typeof window !== 'undefined' ? window.innerWidth : 1024;
-      setListRowHeight(w <= 720 ? 140 : 45); // mobile = 140px for stacked card layout
-    };
-    update();
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
-  }, []);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] = useState(loadStoredFilters);
+  const [salesCounts, setSalesCounts] = useState({});
+  const [salesLoading, setSalesLoading] = useState(false);
+  const salesCacheRef = React.useRef({});
 
   // Ensure page background matches the inventory list while this component is mounted
   React.useEffect(() => {
     try {
       document?.body?.classList?.add('inventory-bg');
       document?.documentElement?.classList?.add('inventory-bg');
+      document?.body?.classList?.add('app-theme-active');
+      document?.documentElement?.classList?.add('app-theme-active');
     } catch (e) { }
     return () => {
       try {
         document?.body?.classList?.remove('inventory-bg');
         document?.documentElement?.classList?.remove('inventory-bg');
+        document?.body?.classList?.remove('app-theme-active');
+        document?.documentElement?.classList?.remove('app-theme-active');
       } catch (e) { }
     };
   }, []);
 
-  const handleSetViewMode = async (mode) => {
-    setViewMode(mode);
-    if (user?.uid) {
-      try { await setDoc(doc(db, 'users', user.uid), { inventoryView: mode }, { merge: true }); } catch { }
-    }
+  const updateFilters = (patch) => {
+    setFilters((prev) => {
+      const next = typeof patch === 'function' ? patch(prev) : { ...prev, ...patch };
+      persistFilters(next);
+      return next;
+    });
   };
+
+  const toggleChip = (key) => {
+    updateFilters((prev) => {
+      const stockKeys = ['stockZero', 'stockLow', 'withStock'];
+      if (stockKeys.includes(key)) {
+        const turningOn = !prev[key];
+        return {
+          ...prev,
+          stockZero: false,
+          stockLow: false,
+          withStock: false,
+          [key]: turningOn,
+        };
+      }
+      return { ...prev, [key]: !prev[key] };
+    });
+  };
+
+  const clearFilters = () => {
+    updateFilters({ ...DEFAULT_FILTERS });
+  };
+
+  const needsSalesData = filtersOpen || filters.sortBy === 'sales-desc' || filters.sortBy === 'sales-asc';
+
+  useEffect(() => {
+    if (!needsSalesData) return;
+    const period = Number(filters.salesPeriod) || 90;
+    const cached = salesCacheRef.current[period];
+    if (cached) {
+      setSalesCounts(cached);
+      setSalesLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSalesLoading(true);
+    fetchSalesCounts(period).then((counts) => {
+      salesCacheRef.current[period] = counts;
+      if (cancelled) return;
+      setSalesCounts(counts);
+      setSalesLoading(false);
+    }).catch(() => {
+      if (cancelled) return;
+      setSalesCounts({});
+      setSalesLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [needsSalesData, filters.salesPeriod]);
 
   useEffect(() => {
     // Si el inventario seleccionado ya no existe, volver a 'total'
@@ -659,83 +821,106 @@ function Inventory({ user }) {
   const productSearcher = React.useMemo(() => createSearcher(productsArray || [], { keys: ['name', 'id', 'docId'], nameKey: 'name', maxResults: 2000, minScore: 8 }), [productsArray]);
 
   const filteredAndSortedKeys = React.useMemo(() => {
-    // No search: return all keys sorted by numeric product id (existing behavior)
-    if (!searchTerm || !String(searchTerm).trim()) {
-      return Object.keys(productsMap).sort((a, b) => (productsMap[a].id ?? 0) - (productsMap[b].id ?? 0));
-    }
+    const stockQty = (docId) => Number(selectedInventory?.products?.[docId]?.quantity) || 0;
 
-    try {
-      const results = productSearcher.search(searchTerm, { maxResults: 2000, minScore: 6 });
-      // results are ordered by relevance; map back to docId
-      const keys = results.map(r => (r.item?.docId || String(r.item?.id || ''))).filter(Boolean);
-      // ensure uniqueness preserving order
-      const seen = new Set();
-      const unique = [];
-      for (const k of keys) {
-        if (!seen.has(k)) { seen.add(k); unique.push(k); }
+    const passesFilters = (docId) => {
+      const product = productsMap[docId];
+      if (!product) return false;
+      if (filters.noPhoto && hasProductPhoto(product)) return false;
+      if (filters.brandId && filters.brandId !== 'all' && product.brandId !== filters.brandId) return false;
+      const qty = stockQty(docId);
+      if (filters.stockZero && qty !== 0) return false;
+      if (filters.stockLow && !(qty > 0 && qty <= LOW_STOCK_MAX)) return false;
+      if (filters.withStock && qty <= 0) return false;
+      return true;
+    };
+
+    let keys;
+    const term = String(searchTerm || '').trim();
+    if (term) {
+      try {
+        const results = productSearcher.search(term, { maxResults: 2000, minScore: 6 });
+        const seen = new Set();
+        keys = [];
+        for (const r of results) {
+          const k = r.item?.docId || String(r.item?.id || '');
+          if (!k || seen.has(k)) continue;
+          seen.add(k);
+          keys.push(k);
+        }
+      } catch {
+        keys = Object.keys(productsMap).filter((productDocId) =>
+          (productsMap[productDocId]?.name || '').toLowerCase().includes(term.toLowerCase())
+        );
       }
-      return unique;
-    } catch (e) {
-      // fallback to simple substring filter
-      return Object.keys(productsMap)
-        .filter(productDocId => (productsMap[productDocId]?.name || '').toLowerCase().includes(searchTerm.toLowerCase()))
-        .sort((a, b) => (productsMap[a].id ?? 0) - (productsMap[b].id ?? 0));
-    }
-  }, [searchTerm, productsMap, productSearcher]);
-
-  const Row = ({ index, style }) => {
-    const productDocId = filteredAndSortedKeys[index];
-    const productInfo = productsMap[productDocId];
-    const inventoryProductData = selectedInventory?.products?.[productDocId];
-    const quantity = Number(inventoryProductData?.quantity) || 0;
-    const brand = brands.find(b => b.id === productInfo?.brandId);
-    // Compact list rendering (no thumbs) — used when viewMode === 'list'
-    if (viewMode === 'list') {
-      const priceLabel = productInfo?.price != null ? `$${Number(productInfo.price).toFixed(2)}` : 'N/A';
-      return (
-        <div style={style} className={`compact-row${quantity === 0 ? ' out' : ''}`}>
-          <div className="compact-row-inner" onClick={() => handleEditClick(productDocId)} style={{ cursor: 'pointer' }}>
-            <div className="compact-main">
-              <div className="compact-top">
-                <span className="compact-name" title={productInfo?.name}>{productInfo?.name || 'N/A'}</span>
-                <span className="compact-price">{priceLabel}</span>
-              </div>
-              <div className="compact-meta">
-                <span className="compact-id">ID: {productInfo?.id ?? 'N/A'}</span>
-                <span className="compact-brand">{brand?.name || '-'}</span>
-                <span className="compact-qty">{quantity}</span>
-              </div>
-            </div>
-            <div className="compact-actions">
-              <button onClick={(e) => { e.stopPropagation(); handleEditClick(productDocId); }} className="outline secondary row-edit-btn" aria-label={`Editar ${productInfo?.name || ''}`}>
-                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-              </button>
-            </div>
-          </div>
-        </div>
-      );
+    } else {
+      keys = Object.keys(productsMap);
     }
 
-    // Default: table/desktop row (original behavior)
-    return (
-      <div style={style} className="table-row">
-        {/* NEW: wrapper to control internal layout even when react-window sets inline position/height */}
-        <div className="table-row-inner">
-          <div className="table-cell" style={{ flex: '0 0 50px', justifyContent: 'center' }}>
-            <button onClick={(e) => { e.stopPropagation(); handleEditClick(productDocId); }} className="outline secondary row-edit-btn">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-            </button>
-          </div>
-          <div className="table-cell id-cell" style={{ flex: '0 0 80px' }}>{productInfo?.id || 'N/A'}</div>
-          <div className="table-cell" style={{ flex: '2 1 0' }}>{productInfo?.name || 'N/A'}</div>
-          <div className="table-cell" style={{ flex: '1 1 0' }}>{brand?.name || <span className="muted">-</span>}</div>
-          <div className="table-cell numeric" style={{ flex: '1 1 0' }}>{productInfo?.price != null ? `$${Number(productInfo.price).toFixed(2)}` : 'N/A'}</div>
-          <div className="table-cell numeric" style={{ flex: '1 1 0' }}>{productInfo?.cost != null ? `$${Number(productInfo.cost).toFixed(2)}` : 'N/A'}</div>
-          <div className="table-cell numeric" style={{ flex: '0 0 100px', justifyContent: 'flex-start' }}>{quantity}</div>
-        </div>
-      </div>
-    );
-  };
+    keys = keys.filter(passesFilters);
+
+    const sortBy = filters.sortBy || 'id';
+    const cmpId = (a, b) => (productsMap[a]?.id ?? 0) - (productsMap[b]?.id ?? 0);
+    const nameOf = (id) => String(productsMap[id]?.name || '').toLocaleLowerCase('es');
+    const priceOf = (id) => Number(productsMap[id]?.price);
+    const salesOf = (id) => Number(salesCounts[id]) || 0;
+
+    if (term && sortBy === 'id') return keys;
+
+    keys = [...keys];
+    keys.sort((a, b) => {
+      switch (sortBy) {
+        case 'name-asc': return nameOf(a).localeCompare(nameOf(b), 'es') || cmpId(a, b);
+        case 'name-desc': return nameOf(b).localeCompare(nameOf(a), 'es') || cmpId(a, b);
+        case 'price-asc': {
+          const pa = priceOf(a); const pb = priceOf(b);
+          const na = Number.isFinite(pa); const nb = Number.isFinite(pb);
+          if (na !== nb) return na ? -1 : 1;
+          return (pa - pb) || cmpId(a, b);
+        }
+        case 'price-desc': {
+          const pa = priceOf(a); const pb = priceOf(b);
+          const na = Number.isFinite(pa); const nb = Number.isFinite(pb);
+          if (na !== nb) return na ? -1 : 1;
+          return (pb - pa) || cmpId(a, b);
+        }
+        case 'stock-asc': return (stockQty(a) - stockQty(b)) || cmpId(a, b);
+        case 'stock-desc': return (stockQty(b) - stockQty(a)) || cmpId(a, b);
+        case 'sales-desc': {
+          const sa = salesOf(a); const sb = salesOf(b);
+          if (sa !== sb) return sb - sa;
+          if ((sa === 0) !== (sb === 0)) return sa === 0 ? 1 : -1;
+          return cmpId(a, b);
+        }
+        case 'sales-asc': {
+          const sa = salesOf(a); const sb = salesOf(b);
+          if (sa !== sb) return sa - sb;
+          return cmpId(a, b);
+        }
+        default:
+          return cmpId(a, b);
+      }
+    });
+    return keys;
+  }, [searchTerm, productsMap, productSearcher, filters, selectedInventory, salesCounts]);
+
+  const activeFilterCount = countActiveFilters(filters);
+  const showSalesUnits = filters.sortBy === 'sales-desc' || filters.sortBy === 'sales-asc';
+
+  const emptyListMessage = React.useMemo(() => {
+    if (searchTerm) return `No se encontraron productos que coincidan con "${searchTerm}".`;
+    const bits = [];
+    if (filters.noPhoto) bits.push('sin foto');
+    if (filters.stockZero) bits.push('en cero');
+    if (filters.stockLow) bits.push('con stock bajo');
+    if (filters.withStock) bits.push('con stock');
+    if (filters.brandId && filters.brandId !== 'all') {
+      const brandName = brands.find((b) => b.id === filters.brandId)?.name;
+      if (brandName) bits.push(`de marca ${brandName}`);
+    }
+    if (bits.length) return `Ningún producto ${bits.join(', ')} en este inventario.`;
+    return 'No hay productos en el sistema.';
+  }, [searchTerm, filters, brands]);
 
   return (
     <>
@@ -760,19 +945,84 @@ function Inventory({ user }) {
         {!loading && (
           <div>
             <div className="inventory-controls">
-              <ProductSearchBar searchTerm={searchTerm} onSearchChange={setSearchTerm} />
-              <div className="view-switcher" role="tablist" aria-label="Selector de vista">
+              <div className="inventory-controls-row">
+                <ProductSearchBar searchTerm={searchTerm} onSearchChange={setSearchTerm} />
                 <button
-                  /* Temporarily disable list mode because it has known bugs — no-op until fixed */
-                  onClick={() => {/* no-op */ }}
-                  title="Modo lista"
-                  className={`outline secondary ${viewMode === 'list' ? 'active' : ''}`}
-                  aria-pressed={viewMode === 'list'}
+                  type="button"
+                  className={`inv-filters-toggle outline secondary${filtersOpen ? ' active' : ''}`}
+                  aria-expanded={filtersOpen}
+                  aria-controls="inventory-filters-panel"
+                  onClick={() => setFiltersOpen((open) => !open)}
                 >
-                  Lista
+                  Filtros
+                  {activeFilterCount > 0 && (
+                    <span className="inv-filters-badge" aria-label={`${activeFilterCount} filtros activos`}>{activeFilterCount}</span>
+                  )}
                 </button>
-                <button onClick={() => handleSetViewMode('grid')} className={`outline secondary ${viewMode === 'grid' ? 'active' : ''}`} aria-pressed={viewMode === 'grid'}>Cuadrícula</button>
               </div>
+
+              {filtersOpen && (
+                <div id="inventory-filters-panel" className="inv-filters-panel" role="region" aria-label="Filtros de inventario">
+                  <div className="inv-filters-chips" role="group" aria-label="Filtros rápidos">
+                    <button type="button" className={`inv-chip${filters.noPhoto ? ' active' : ''}`} aria-pressed={filters.noPhoto} onClick={() => toggleChip('noPhoto')}>Sin foto</button>
+                    <button type="button" className={`inv-chip${filters.stockZero ? ' active' : ''}`} aria-pressed={filters.stockZero} onClick={() => toggleChip('stockZero')}>Stock en cero</button>
+                    <button type="button" className={`inv-chip${filters.stockLow ? ' active' : ''}`} aria-pressed={filters.stockLow} onClick={() => toggleChip('stockLow')}>Stock bajo</button>
+                    <button type="button" className={`inv-chip${filters.withStock ? ' active' : ''}`} aria-pressed={filters.withStock} onClick={() => toggleChip('withStock')}>Con stock</button>
+                  </div>
+
+                  <div className="inv-filters-fields">
+                    <label className="inv-filter-field">
+                      <span>Marca</span>
+                      <select
+                        value={filters.brandId}
+                        onChange={(e) => updateFilters({ brandId: e.target.value })}
+                      >
+                        <option value="all">Todas</option>
+                        {brands.map((b) => (
+                          <option key={b.id} value={b.id}>{b.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="inv-filter-field">
+                      <span>Ordenar</span>
+                      <select
+                        value={filters.sortBy}
+                        onChange={(e) => updateFilters({ sortBy: e.target.value })}
+                      >
+                        <option value="id">ID</option>
+                        <option value="name-asc">Nombre A–Z</option>
+                        <option value="name-desc">Nombre Z–A</option>
+                        <option value="price-asc">Precio menor</option>
+                        <option value="price-desc">Precio mayor</option>
+                        <option value="stock-asc">Stock menor</option>
+                        <option value="stock-desc">Stock mayor</option>
+                        <option value="sales-desc">Más vendidos</option>
+                        <option value="sales-asc">Menos vendidos</option>
+                      </select>
+                    </label>
+                    <label className="inv-filter-field">
+                      <span>Ventas</span>
+                      <select
+                        value={String(filters.salesPeriod)}
+                        onChange={(e) => updateFilters({ salesPeriod: Number(e.target.value) })}
+                      >
+                        <option value="30">30 días</option>
+                        <option value="90">90 días</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="inv-filters-footer">
+                    {salesLoading && <span className="inv-filters-hint">Cargando ventas…</span>}
+                    {!salesLoading && showSalesUnits && (
+                      <span className="inv-filters-hint">Unidades vendidas en el periodo elegido</span>
+                    )}
+                    <button type="button" className="inv-filters-clear outline secondary" onClick={clearFilters} disabled={activeFilterCount === 0}>
+                      Limpiar
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <nav className="inventory-nav-wrap">
@@ -796,51 +1046,8 @@ function Inventory({ user }) {
               <article key={selectedInventory.id}>
                 <h2 style={{ textTransform: 'capitalize' }}>{selectedInventory.name || selectedInventory.id}</h2>
                 {filteredAndSortedKeys.length === 0 ? (
-                  <p>{searchTerm ? `No se encontraron productos que coincidan con "${searchTerm}".` : "No hay productos en el sistema."}</p>
-                ) : viewMode === 'list' ? (
-                  // Simple semantic table list for readability and stability
-                  <div className="simple-list-wrap">
-                    <div className="simple-list-scroll">
-                      <table className="simple-list" role="table">
-                        <thead>
-                          <tr>
-                            <th scope="col">Nombre</th>
-                            <th scope="col" className="hide-on-mobile">Marca</th>
-                            <th scope="col" className="numeric">Precio</th>
-                            <th scope="col" className="numeric">Cantidad</th>
-                            <th scope="col" className="hide-on-mobile">ID</th>
-                            <th scope="col">Acciones</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredAndSortedKeys.map((productDocId) => {
-                            const productInfo = productsMap[productDocId];
-                            const inventoryProductData = selectedInventory?.products?.[productDocId];
-                            const quantity = Number(inventoryProductData?.quantity) || 0;
-                            const brand = brands.find(b => b.id === productInfo?.brandId);
-                            const priceLabel = productInfo?.price != null ? `$${Number(productInfo.price).toFixed(2)}` : 'N/A';
-
-                            return (
-                              <tr key={productDocId} className={`${quantity === 0 ? 'out' : ''}`}>
-                                <td className="name-cell" title={productInfo?.name}>{productInfo?.name || 'N/A'}</td>
-                                <td className="hide-on-mobile">{brand?.name || '-'}</td>
-                                <td className="numeric">{priceLabel}</td>
-                                <td className="numeric">{quantity}</td>
-                                <td className="hide-on-mobile mono">{productInfo?.id ?? 'N/A'}</td>
-                                <td className="actions-cell">
-                                  <button onClick={() => handleEditClick(productDocId)} className="outline secondary row-edit-btn" aria-label={`Editar ${productInfo?.name || ''}`}>
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-                                  </button>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                  <p>{emptyListMessage}</p>
                 ) : (
-                  // GRID -> virtualized single-column rows usando el layout de ProductSearchModal (lps-row)
                   <div className="inventory-lps" style={{ width: '100%' }}>
                     <List
                       className="rw-outer"
@@ -855,7 +1062,7 @@ function Inventory({ user }) {
                         const inventoryProductData = selectedInventory?.products?.[productDocId];
                         const quantity = Number(inventoryProductData?.quantity) || 0;
                         const brand = brands.find(b => b.id === productInfo?.brandId);
-                        const hasImage = !!productInfo?.image;
+                        const hasImage = hasProductPhoto(productInfo);
                         const priceLabel = productInfo?.price != null ? `$${Number(productInfo.price).toFixed(2)}` : 'N/A';
 
                         return (
@@ -894,6 +1101,9 @@ function Inventory({ user }) {
                                 <div className="lps-line2">
                                   <span className="lps-id">ID: {productInfo?.id ?? 'N/A'}</span>
                                   <span className="lps-stock">Stock: {quantity}</span>
+                                  {showSalesUnits && (
+                                    <span className="lps-sales">{salesCounts[productDocId] || 0} uds</span>
+                                  )}
                                   <span className="lps-price-bs" aria-hidden="true" style={{ marginLeft: '0.6rem', color: 'var(--lps-text-dim)', fontSize: '0.86rem' }}>
                                     {brand?.name || '-'}
                                   </span>

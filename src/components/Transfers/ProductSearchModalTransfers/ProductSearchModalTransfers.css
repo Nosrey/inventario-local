@@ -1,0 +1,494 @@
+.transfers-qty-overlay {
+  align-items: center;
+  overflow-y: auto;
+  padding: clamp(0.75rem, 3vh, 1.5rem);
+  background: var(--design-backdrop);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+}
+
+.transfers-qty-panel {
+  box-sizing: border-box;
+  width: min(760px, 100%);
+  max-width: 760px;
+  max-height: 92vh;
+  overflow: auto;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--design-border);
+  border-radius: 20px;
+  background: var(--design-midnight);
+  color: var(--design-text);
+  box-shadow: var(--design-panel-shadow), 0 0 0 1px var(--design-blue-soft);
+}
+
+.transfers-qty-panel *,
+.transfers-qty-panel *::before,
+.transfers-qty-panel *::after {
+  box-sizing: border-box;
+}
+
+.transfers-qty-panel.lps-qty-panel-error {
+  border: 2px solid var(--design-danger) !important;
+  box-shadow: 0 0 0 4px var(--design-danger-shadow), var(--design-panel-shadow) !important;
+}
+
+.transfers-editor-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.45rem 1.6rem 1.3rem;
+  border-bottom: 1px solid var(--design-border-soft);
+  background: var(--design-header-gradient);
+}
+
+.transfers-editor-heading {
+  display: grid;
+  min-width: 0;
+  gap: 0.35rem;
+}
+
+.transfers-editor-eyebrow {
+  color: var(--design-blue-bright);
+  font-size: 0.7rem;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+
+.transfers-editor-header .lps-qty-title {
+  max-width: 100%;
+  overflow: visible;
+  color: var(--design-text);
+  font-size: 1.3rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.transfers-editor-id {
+  color: var(--design-text-muted);
+  font-size: 0.8rem;
+}
+
+.transfers-stock-chip {
+  display: grid;
+  flex: 0 0 auto;
+  justify-items: center;
+  gap: 0.15rem;
+  min-width: 92px;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--design-border);
+  border-radius: 13px;
+  background: var(--design-stock-chip-bg);
+}
+
+.transfers-stock-chip > span {
+  color: var(--design-text-muted);
+  font-size: 0.68rem;
+}
+
+.transfers-stock-chip > strong {
+  color: var(--design-blue-bright);
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfers-editor-section {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 1.25rem 1.6rem;
+  border-bottom: 1px solid var(--design-border-soft);
+}
+
+.transfers-quantity-section {
+  background: var(--design-highlight-gradient);
+}
+
+.transfers-section-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.transfers-section-heading h4 {
+  margin: 0;
+  color: var(--design-text);
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.transfers-section-heading p {
+  margin: 0.28rem 0 0;
+  color: var(--design-text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.transfers-inventory-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.42rem 0.7rem;
+  border: 1px solid rgba(75, 157, 255, 0.28);
+  border-radius: 999px;
+  background: var(--design-blue-soft);
+  color: var(--design-blue-bright);
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.transfers-inventory-chip span {
+  color: var(--design-text-muted);
+}
+
+.transfers-quantity-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  min-height: 76px;
+  padding: 0.75rem;
+  border: 1px solid var(--design-border);
+  border-radius: 14px;
+  background: var(--design-control-bg);
+}
+
+.transfers-quantity-control .lps-qty-btn {
+  --lps-qty-btn-size: 42px;
+  border-color: var(--design-border);
+  border-radius: 12px;
+  background: var(--design-surface);
+  color: var(--design-text);
+}
+
+.transfers-quantity-control .lps-qty-btn:hover:not(:disabled),
+.transfers-quantity-control .lps-qty-btn:focus-visible:not(:disabled) {
+  border-color: var(--design-blue);
+  background: var(--design-blue-soft);
+}
+
+.transfers-quantity-control .lps-qty-input {
+  flex: 0 1 7rem;
+  width: 7rem;
+  max-width: 7rem;
+  height: 46px;
+  border-color: var(--design-border);
+  border-radius: 12px;
+  background: var(--design-panel);
+  color: var(--design-text);
+  font-size: 1.35rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfers-quantity-control .lps-qty-input:focus {
+  border-color: var(--design-blue);
+  box-shadow: 0 0 0 3px rgba(75, 157, 255, 0.16);
+}
+
+.transfers-qty-estimate {
+  margin: 0;
+  padding: 1rem 1.6rem;
+  background: var(--design-estimate-bg);
+}
+
+.transfers-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.transfers-summary-card {
+  display: grid;
+  align-content: center;
+  gap: 0.22rem;
+  min-width: 0;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--design-border);
+  border-radius: 12px;
+  background: var(--design-panel);
+}
+
+.transfers-summary-card > span {
+  color: var(--design-text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.transfers-summary-card > strong {
+  color: var(--design-text);
+  font-size: 1.08rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfers-summary-card > strong small {
+  color: var(--design-text-muted);
+  font-size: 0.7rem;
+  font-weight: 550;
+}
+
+.transfers-summary-card > small {
+  color: var(--design-text-muted);
+  font-size: 0.69rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.transfers-stock-warning {
+  margin-bottom: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--design-danger-border);
+  border-left: 3px solid var(--design-danger);
+  border-radius: 9px;
+  background: var(--design-danger-bg);
+  color: var(--design-danger-text);
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+
+.transfers-editor-section .transfers-section-heading {
+  margin-bottom: 0.05rem;
+}
+
+.transfers-qty-panel .lps-qty-prices-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.transfers-qty-panel .lps-qty-price-field,
+.transfers-qty-panel .lps-qty-inventory-field {
+  min-width: 0;
+  gap: 0.45rem;
+}
+
+.transfers-qty-panel .lps-qty-price-field label,
+.transfers-qty-panel .lps-qty-inventory-field label {
+  color: var(--design-text-muted);
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+
+.transfers-qty-panel .lps-qty-price-input,
+.transfers-qty-panel .lps-qty-inventory-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 43px;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--design-border);
+  border-radius: 10px;
+  background: var(--design-panel);
+  color: var(--design-text);
+  font-size: 0.92rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.transfers-qty-panel .lps-qty-price-input:focus,
+.transfers-qty-panel .lps-qty-inventory-input:focus {
+  border-color: var(--design-blue);
+  background: var(--design-surface);
+  box-shadow: 0 0 0 3px rgba(75, 157, 255, 0.14);
+  outline: none;
+}
+
+.transfers-qty-panel .lps-qty-margin-input {
+  padding-right: 1.8rem;
+}
+
+.transfers-qty-panel .lps-qty-margin-suffix {
+  color: var(--design-text-muted);
+}
+
+.transfers-qty-panel .lps-qty-adjusted-price {
+  margin-top: 0.1rem;
+  padding: 0.7rem 0.85rem;
+  border-color: rgba(75, 157, 255, 0.25);
+  border-radius: 10px;
+  background: var(--design-blue-soft);
+}
+
+.transfers-qty-panel .lps-qty-adjusted-label {
+  color: var(--design-text-muted);
+}
+
+.transfers-qty-panel .lps-qty-adjusted-value {
+  color: var(--design-blue-bright);
+}
+
+.transfers-qty-panel .lps-qty-inventories-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.transfers-editor-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  padding: 1rem 1.6rem;
+  border-top: 1px solid var(--design-border-soft);
+  background: var(--design-actions-bg);
+}
+
+.transfers-cancel-button,
+.transfers-submit-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 43px;
+  padding: 0.65rem 1.1rem;
+  border: 1px solid var(--design-border);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.transfers-cancel-button {
+  background: var(--design-panel);
+  color: var(--design-text);
+}
+
+.transfers-cancel-button:hover {
+  border-color: var(--design-blue);
+  background: var(--design-surface);
+}
+
+.transfers-submit-button {
+  border-color: var(--design-blue);
+  background: linear-gradient(135deg, #2879d0, #4b9dff);
+  color: #fff;
+  box-shadow: 0 5px 16px rgba(40, 121, 208, 0.2);
+}
+
+.transfers-submit-button:hover:not(:disabled) {
+  background: linear-gradient(135deg, #3589e4, #69b4ff);
+  transform: translateY(-1px);
+}
+
+.transfers-submit-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  box-shadow: none;
+}
+
+.transfers-cancel-button:focus-visible,
+.transfers-submit-button:focus-visible {
+  outline: 2px solid var(--design-blue-bright);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .transfers-qty-overlay {
+    align-items: flex-start;
+    padding: 0.6rem;
+  }
+
+  .transfers-qty-panel {
+    width: 100%;
+    max-height: calc(100dvh - 1.2rem);
+    border-radius: 16px;
+  }
+
+  .transfers-editor-header,
+  .transfers-editor-section {
+    padding-right: 1rem;
+    padding-left: 1rem;
+  }
+
+  .transfers-editor-header {
+    padding-top: 1.1rem;
+    padding-bottom: 1rem;
+  }
+
+  .transfers-editor-header .lps-qty-title {
+    font-size: 1.1rem;
+  }
+
+  .transfers-stock-chip {
+    min-width: 76px;
+    padding: 0.5rem 0.6rem;
+  }
+
+  .transfers-section-heading {
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .transfers-inventory-chip {
+    align-self: flex-start;
+  }
+
+  .transfers-qty-estimate {
+    padding: 0.8rem 1rem;
+  }
+
+  .transfers-summary-grid {
+    grid-template-columns: 1fr;
+    gap: 0.55rem;
+  }
+
+  .transfers-summary-card {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 0.65rem 0.75rem;
+  }
+
+  .transfers-summary-card > strong {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    text-align: right;
+  }
+
+  .transfers-summary-card > small {
+    grid-column: 1;
+  }
+
+  .transfers-qty-panel .lps-qty-prices-grid {
+    grid-template-columns: 1fr;
+    gap: 0.7rem;
+  }
+
+  .transfers-qty-panel .lps-qty-inventories-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .transfers-editor-actions {
+    padding: 0.8rem 1rem;
+  }
+}
+
+@media (max-width: 380px) {
+  .transfers-editor-header {
+    gap: 0.6rem;
+  }
+
+  .transfers-stock-chip {
+    min-width: 68px;
+  }
+
+  .transfers-editor-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.55rem;
+  }
+
+  .transfers-cancel-button,
+  .transfers-submit-button {
+    padding-right: 0.5rem;
+    padding-left: 0.5rem;
+  }
+}

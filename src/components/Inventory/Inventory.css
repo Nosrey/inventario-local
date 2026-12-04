@@ -1,46 +1,90 @@
+@import '../../styles/designTokens.css';
+
 /* Inventario — estilos para modo LISTA (limpio y con soporte prefers-color-scheme) */
 
 :root {
-  --inv-list-bg: var(--pico-card-background-color, #ffffff);
-  --inv-list-border: var(--pico-muted-border-color, #e5e7eb);
-  --inv-header-bg: color-mix(in srgb, var(--inv-list-bg), #000 2%);
-  --inv-header-text: var(--pico-text-color, #111827);
+  --inv-list-bg: var(--c-surface);
+  --inv-list-border: var(--c-border);
+  --inv-header-bg: var(--c-surface-alt);
+  --inv-header-text: var(--c-text);
   --inv-row-bg: transparent;
-  --inv-row-alt-bg: color-mix(in srgb, var(--inv-list-bg), #000 1.5%);
-  --inv-row-hover: color-mix(in srgb, var(--inv-list-bg), #000 5%);
-  --inv-row-divider: color-mix(in srgb, var(--inv-list-border), transparent 35%);
-  --inv-col-divider: color-mix(in srgb, var(--inv-list-border), transparent 55%);
-  --inv-scroll-thumb: color-mix(in srgb, var(--pico-primary, #2563eb), #888 65%);
-  --inv-scroll-track: color-mix(in srgb, var(--inv-list-bg), #000 5%);
-  --inv-card-muted: var(--pico-secondary, #6b7280);
+  --inv-row-alt-bg: color-mix(in srgb, var(--c-surface-alt) 64%, var(--c-surface));
+  --inv-row-hover: color-mix(in srgb, var(--c-accent) 8%, var(--c-surface));
+  --inv-row-divider: color-mix(in srgb, var(--c-border), transparent 35%);
+  --inv-col-divider: color-mix(in srgb, var(--c-border), transparent 55%);
+  --inv-accent: var(--c-accent);
+  --inv-scroll-thumb: color-mix(in srgb, var(--c-accent), #888 65%);
+  --inv-scroll-track: var(--c-surface-alt);
+  --inv-card-muted: var(--c-text-dim);
+  --inv-card-text: var(--c-text);
 
   /* Tabs: normal + active text for light mode */
-  --inv-tab-text: #000000; /* normal tab text (light) */
-  --inv-tab-active-text: #000000; /* active tab text (light) */
-  --inv-tab-active-bg: rgba(15,157,146,0.18);
+  --inv-tab-text: var(--c-text);
+  --inv-tab-active-text: #ffffff;
+  --inv-tab-active-bg: var(--c-blue-soft);
 }
 
 /* --- Soporte automático: si el dispositivo está en dark theme --- */
 @media (prefers-color-scheme: dark) {
   :root {
-    --inv-list-bg: var(--pico-card-background-color, #0f172a);
-    --inv-list-border: color-mix(in srgb, #fff, transparent 88%);
-    --inv-header-bg: color-mix(in srgb, var(--inv-list-bg), #fff 6%);
-    --inv-header-text: var(--pico-text-color, #e6edf3);
+    --inv-list-bg: var(--c-surface);
+    --inv-list-border: var(--c-border);
+    --inv-header-bg: var(--c-surface-alt);
+    --inv-header-text: var(--c-text);
     --inv-row-bg: transparent;
-    --inv-row-alt-bg: color-mix(in srgb, var(--inv-list-bg), #fff 4%);
-    --inv-row-hover: color-mix(in srgb, var(--inv-list-bg), #fff 7%);
-    --inv-row-divider: color-mix(in srgb, var(--inv-list-border), transparent 10%);
-    --inv-col-divider: color-mix(in srgb, var(--inv-list-border), transparent 30%);
-    --inv-scroll-thumb: color-mix(in srgb, var(--pico-primary, #3b82f6), #888 45%);
+    --inv-row-alt-bg: color-mix(in srgb, var(--c-surface-alt) 64%, var(--c-surface));
+    --inv-row-hover: color-mix(in srgb, var(--c-accent) 12%, var(--c-surface));
+    --inv-row-divider: color-mix(in srgb, var(--c-border), transparent 10%);
+    --inv-col-divider: color-mix(in srgb, var(--c-border), transparent 30%);
+    --inv-accent: var(--c-accent);
+    --inv-scroll-thumb: color-mix(in srgb, var(--inv-accent), #888 45%);
 
     /* Tabs: normal + active text for dark mode */
-    --inv-tab-text: #ffffff; /* normal tab text (dark) */
-    --inv-tab-active-text: #ffffff; /* active tab text (dark) */
-    --inv-tab-active-bg: rgba(15,157,146,0.22);
+    --inv-tab-text: var(--c-text);
+    --inv-tab-active-text: #ffffff;
+    --inv-tab-active-bg: var(--c-blue-soft);
   }
 }
 
+:root[data-theme="light"],
+[data-theme="light"] {
+  --inv-list-bg: var(--c-surface);
+  --inv-list-border: var(--c-border);
+  --inv-header-bg: var(--c-surface-alt);
+  --inv-header-text: var(--c-text);
+  --inv-row-bg: transparent;
+  --inv-row-alt-bg: color-mix(in srgb, var(--c-surface-alt) 64%, var(--c-surface));
+  --inv-row-hover: color-mix(in srgb, var(--c-accent) 8%, var(--c-surface));
+  --inv-row-divider: color-mix(in srgb, var(--c-border), transparent 35%);
+  --inv-col-divider: color-mix(in srgb, var(--c-border), transparent 55%);
+  --inv-accent: var(--c-accent);
+  --inv-scroll-thumb: color-mix(in srgb, var(--c-accent), #888 65%);
+  --inv-scroll-track: var(--c-surface-alt);
+  --inv-card-muted: var(--c-text-dim);
+  --inv-tab-text: var(--c-text);
+  --inv-tab-active-text: #ffffff;
+  --inv-tab-active-bg: var(--c-blue-soft);
+}
+
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  --inv-list-bg: var(--c-surface);
+  --inv-list-border: var(--c-border);
+  --inv-header-bg: var(--c-surface-alt);
+  --inv-header-text: var(--c-text);
+  --inv-row-bg: transparent;
+  --inv-row-alt-bg: color-mix(in srgb, var(--c-surface-alt) 64%, var(--c-surface));
+  --inv-row-hover: color-mix(in srgb, var(--c-accent) 12%, var(--c-surface));
+  --inv-row-divider: color-mix(in srgb, var(--c-border), transparent 10%);
+  --inv-col-divider: color-mix(in srgb, var(--c-border), transparent 30%);
+  --inv-accent: var(--c-accent);
+  --inv-scroll-thumb: color-mix(in srgb, var(--c-accent), #888 45%);
+  --inv-scroll-track: var(--c-surface-alt);
+  --inv-card-muted: var(--c-text-dim);
+  --inv-tab-text: var(--c-text);
+  --inv-tab-active-text: #ffffff;
+  --inv-tab-active-bg: var(--c-blue-soft);
+}
 
 /* --- Contenedor principal de la lista (tabla virtual) --- */
 .virtual-table {
@@ -141,26 +185,34 @@
   transition: background-color .12s ease, color .12s ease, border-color .12s ease;
 }
 .virtual-table .row-edit-btn:hover {
-  background-color: var(--pico-primary);
-  color: var(--pico-primary-inverse);
-  border-color: var(--pico-primary);
+  background-color: var(--c-accent);
+  color: #ffffff;
+  border-color: var(--c-accent);
 }
 
 /* evitar que react-window provoque scroll horizontal propio */
 .rw-outer { overflow-x: hidden !important; }
 
 /* --- Overrides ProductSearchModal reuse (kept for desktop consistency) --- */
-.inventory-lps .lps-row { align-items: center; padding: 0 0.5rem; }
+.inventory-lps .lps-row { align-items: center; box-sizing: border-box; height: 74px; min-height: 74px; padding: 0 0.65rem; }
 .inventory-lps .lps-row > * { align-items: center; display: flex; }
-.inventory-lps .lps-main { min-width: 0; display: flex; flex-direction: column; gap: 0.12rem; }
+.inventory-lps .lps-main { min-width: 0; display: flex; flex-direction: column; gap: 0.28rem; }
 .inventory-lps .lps-line1 { display:flex; align-items:center; gap:0.5rem; width:100%; }
-.inventory-lps .lps-name { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:0.85rem; line-height:1.05; font-weight:600; }
-.inventory-lps .lps-line1 .lps-price { flex:0 0 auto; margin-left:auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:22ch; font-size:0.95rem; text-align:right; }
-.inventory-lps .lps-line2 { display:flex; gap:0.6rem; align-items:center; font-size:0.86rem; color:var(--lps-text-dim, #9aa0a6); min-width:0; }
+.inventory-lps .lps-name { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:0.94rem; line-height:1.15; font-weight:650; }
+.inventory-lps .lps-line1 .lps-price { flex:0 0 auto; margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums; font-size:1rem; font-weight:700; text-align:right; }
+.inventory-lps .lps-line2 { display:flex; gap:0.65rem; align-items:center; font-size:0.76rem; color:var(--lps-text-dim, #9aa0a6); min-width:0; overflow:hidden; }
 .inventory-lps .lps-price-bs { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:18ch; }
-.inventory-lps .row-edit-btn { width:18px; height:18px; padding:0; margin:0; border-radius:8px; display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; background:transparent; border:1px solid rgba(0,0,0,0.06); }
-.inventory-lps .row-edit-btn svg { width:12px; height:12px; display:block; line-height:0; }
-.inventory-lps .lps-row { padding-right:0.5rem; }
+.inventory-lps .lps-stock { padding:0.12rem 0.42rem; border-radius:999px; background:var(--c-blue-soft); color:var(--c-accent) !important; letter-spacing:0; text-transform:none; font-size:0.72rem; }
+.inventory-lps .lps-sales { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.inventory-lps .row-edit-btn { width:30px; height:30px; padding:0; margin:0; border-radius:8px; display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; background:transparent; border:1px solid var(--inv-list-border); color:var(--inv-card-muted); transition:background .15s ease, color .15s ease, border-color .15s ease; }
+.inventory-lps .row-edit-btn:hover { background:var(--inv-tab-active-bg); color:var(--inv-header-text); border-color:var(--c-accent); }
+.inventory-lps .row-edit-btn svg { width:14px; height:14px; display:block; line-height:0; }
+.inventory-lps .lps-row { padding-right:0.65rem; }
+.inventory-lps .lps-row::before { border-radius:10px; box-shadow:0 1px 3px rgba(15, 23, 42, .07); }
+.inventory-lps .lps-row:hover::before { box-shadow:0 4px 12px rgba(15, 23, 42, .11); }
+.inventory-lps .lps-row.out::before { background:color-mix(in srgb, #dc2626 4%, var(--lps-surface)); }
+.inventory-lps .lps-row.out .lps-name,
+.inventory-lps .lps-row.out .lps-price { color:var(--lps-text) !important; }
 
 /* Wrapper inside react-window row to avoid layout flicker */
 .virtual-table .table-row-inner {
@@ -178,25 +230,33 @@
 
 /* --- Inventory selector (tabs) and view switcher UI improvements --- */
 .inventory-nav-wrap {
-  margin-bottom: 0.5rem;
-  border-bottom: 1px solid var(--inv-row-divider);
-  padding-bottom: 0.35rem;
+  margin: 0.15rem 0 0.8rem;
+  padding: 0.3rem;
+  border: 1px solid var(--inv-list-border);
+  border-radius: 10px;
+  background: var(--inv-header-bg);
 }
 .inventory-nav {
-  padding: 0;
+  padding: 0 0.3rem;
   margin: 0;
   list-style: none;
   display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+  gap: 0.25rem;
+  flex-wrap: nowrap;
   align-items: center;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+nav.inventory-nav-wrap > ul.inventory-nav {
+  margin-left: 0;
+  padding-left: 0.5rem;
 }
 .inventory-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0.35rem 0.7rem;
-  border-radius: 999px;
+  padding: 0.55rem 1rem;
+  border-radius: 7px;
   text-decoration: none;
   font-size: 0.88rem;
   font-weight: 600;
@@ -204,44 +264,199 @@
   color: var(--inv-tab-text);
   background: transparent;
   border: 1px solid transparent;
-  transition: all 180ms ease;
+  white-space: nowrap;
+  transition: color 160ms ease, background 160ms ease, border-color 160ms ease;
   box-shadow: none;
 }
 .inventory-tab:hover,
 .inventory-tab:focus {
-  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--inv-tab-active-bg), transparent 45%);
   box-shadow: none;
   outline: none;
 }
 .inventory-tab.active {
+  background: var(--c-accent);
+  color: #ffffff;
+  border-color: var(--c-accent);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .15);
+}
+
+.inventory-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin-bottom: 0.85rem;
+}
+.inventory-controls-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+.inventory-controls .search-bar-container {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  margin-bottom: 0;
+}
+.inventory-controls .search-bar-container input[type="search"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding-right: 3.25rem;
+  border: 1px solid var(--inv-list-border);
+  border-radius: 8px;
+  background: var(--inv-list-bg);
+  color: var(--inv-header-text);
+  box-shadow: none;
+}
+.inventory-controls .search-bar-container input[type="search"]:focus {
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent) 20%, transparent);
+}
+.inventory-controls .search-clear-btn { right: 0.45rem; }
+.inv-filters-toggle {
+  flex: 0 0 auto;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  margin: 0;
+  height: auto;
+  min-height: 2.75rem;
+  padding: 0.4rem 1.1rem;
+  border-radius: 8px;
+  white-space: nowrap;
+  color: var(--inv-tab-text);
+}
+.inv-filters-toggle.active {
   background: var(--inv-tab-active-bg);
   color: var(--inv-tab-active-text);
   border-color: color-mix(in srgb, var(--inv-tab-active-bg), var(--inv-list-border) 50%);
-  box-shadow: none;
 }
-
-/* View switcher (grid/list) */
-.view-switcher {
+.inv-filters-badge {
   display: inline-flex;
-  gap: 0.5rem;
   align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--c-accent);
+  color: #ffffff;
 }
-.view-switcher .outline {
-  padding: 0.4rem 0.6rem;
+.inv-filters-panel {
+  border: 1px solid var(--inv-list-border);
+  border-radius: 9px;
+  background: var(--inv-header-bg);
+  padding: 0.85rem 0.9rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.inv-filters-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.inv-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0.32rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--inv-list-border);
+  background: transparent;
   color: var(--inv-tab-text);
-  background: var(--inv-tab-bg);
-  transition: background .15s ease, border-color .15s ease, transform .12s ease;
-  transition: background .15s ease, border-color .15s ease, transform .12s ease;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.2;
+  width: auto;
 }
-.view-switcher .outline.active {
+.inv-chip.active {
   background: var(--inv-tab-active-bg);
+  border-color: color-mix(in srgb, var(--inv-tab-active-bg), var(--inv-list-border) 50%);
   color: var(--inv-tab-active-text);
 }
-.view-switcher .outline.disabled,
-.view-switcher .outline[aria-disabled="true"] {
-  opacity: 0.55;
-  cursor: not-allowed;
-  cursor: not-allowed;
+.inv-filters-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem 0.85rem;
+}
+.inv-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+}
+.inv-filter-field span {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--inv-card-muted);
+}
+.inv-filter-field select {
+  margin: 0;
+  margin-bottom: 0;
+  padding: 0.4rem 0.55rem;
+}
+.inv-filters-panel button {
+  margin-bottom: 0;
+}
+.inv-filters-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.inv-filters-hint {
+  margin-right: auto;
+  font-size: 0.8rem;
+  color: var(--inv-card-muted);
+}
+.inv-filters-clear {
+  margin: 0;
+  width: auto;
+  padding: 0.3rem 0.8rem;
+  font-size: 0.84rem;
+}
+@media (max-width: 720px) {
+  .inventory-controls-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.55rem;
+  }
+  .inv-filters-toggle {
+    width: 100%;
+  }
+  .inv-filters-fields {
+    grid-template-columns: 1fr;
+  }
+  .inventory-nav-wrap { margin-top: 0; }
+  .inventory-nav { gap: 0.2rem; }
+  .inventory-tab { padding: 0.5rem 0.8rem; }
+  .inventory-lps .lps-line2 { gap: 0.45rem; font-size: 0.7rem; }
+  .inventory-lps .lps-price-bs { display: none; }
+  .inventory-lps .lps-thumb { width: 48px; min-width: 48px; }
+  .inventory-lps .lps-row { gap: 0.55rem; padding-left: 0.5rem; padding-right: 0.5rem; }
+  .inventory-lps .row-edit-btn { width: 28px; height: 28px; }
+  .inv-chip {
+    flex: 1 1 calc(50% - 0.45rem);
+    text-align: center;
+    justify-content: center;
+  }
+  .inv-filters-footer {
+    justify-content: stretch;
+  }
+  .inv-filters-clear {
+    width: 100%;
+  }
 }
 
 /* --- Compact list (grid-based) --- */
@@ -280,7 +495,7 @@
 }
 .compact-name-col { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight:600; color:var(--inv-card-text); }
 .compact-brand-col { color:var(--inv-card-muted); }
-.compact-price-col { text-align: right; font-weight:700; color:var(--pico-primary); }
+.compact-price-col { text-align: right; font-weight:700; color:var(--c-accent); }
 .compact-qty-col { text-align: right; font-variant-numeric: tabular-nums; }
 .compact-id-col { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; color: var(--inv-card-muted); }
 .compact-actions { display:flex; align-items:center; justify-self: end; }
@@ -371,7 +586,7 @@
 /* When Inventory is mounted, make html/body background match the inventory list background and prevent document-level horizontal scroll
    so any horizontal drag/overscroll never exposes a different color. We add the same class to <html> and <body> from JS. */
 html.inventory-bg, body.inventory-bg {
-  background: var(--inv-list-bg) !important;
+  background: var(--c-page-bg) !important;
   overflow-x: hidden !important; /* stop page from scrolling horizontally */
   overscroll-behavior-x: contain; /* contain fling/overscroll to the scrollable element */
   -webkit-overflow-scrolling: auto;
@@ -379,6 +594,16 @@ html.inventory-bg, body.inventory-bg {
 }
 
 /* Theme-sensitive tweaks (dark or light tokens already defined above) */
+.inventory-page {
+  color: var(--c-text);
+  background: var(--c-page-bg);
+}
+.inventory-page > article,
+.inventory-page > div > article {
+  color: var(--c-text);
+  background: var(--c-surface) !important;
+  border-color: var(--c-border);
+}
 @media (prefers-color-scheme: dark) {
   .inventory-tab { color: var(--inv-header-text); }
 }

@@ -40,6 +40,15 @@ const formatBs = (v) =>
 
 function Cashier({ user }) {
     const { loading, products, inventories, settings } = useData();
+    useEffect(() => {
+        document.body.classList.add('app-theme-active');
+        document.documentElement.classList.add('app-theme-active');
+        return () => {
+            document.body.classList.remove('app-theme-active');
+            document.documentElement.classList.remove('app-theme-active');
+        };
+    }, []);
+
     const [activeInventoryId, setActiveInventoryId] = useState(null);
     // PESTAÑAS: 9 pestañas desplegadas por defecto (1..9)
     const defaultCustomer = { name: '', phone: '', id: '', address: '', notes: '' };
@@ -111,11 +120,7 @@ function Cashier({ user }) {
                     if (!mounted) return;
                     const data = snap.exists() ? snap.data() : {};
                     const prefs = data.prefs || {};
-                    // Only enable when explicit true in prefs; missing/undefined => remain false
-                    if (prefs && prefs.useSmartProductSearch === true) setPrefUseSmartProductSearch(true);
-                    if (typeof prefs.useSmartProductSearch === 'boolean' && typeof prefs.useSmartProductSearch !== 'undefined') {
-                        // noop (already handled)
-                    }
+                    setPrefUseSmartProductSearch(prefs.useSmartProductSearch === true);
                     // Only enable when explicit true in prefs; missing/undefined => remain false
                     // Prefer the new clearer key `noAutoCloseAfterAdd`. Fall back to old key if needed.
                     if (prefs && prefs.noAutoCloseAfterAdd === true) setPrefDoNotAutoCloseAfterAdd(true);
@@ -124,7 +129,7 @@ function Cashier({ user }) {
                     if (prefs && prefs.photoPrompt !== undefined) setPrefPhotoPrompt(prefs.photoPrompt);
                 } else {
                     const raw = localStorage.getItem('prefs:useSmartProductSearch');
-                    if (raw !== null) setPrefUseSmartProductSearch(raw === '1');
+                    setPrefUseSmartProductSearch(raw === '1');
                     // Prefer new localStorage key, fallback to old key for compatibility
                     const raw2 = localStorage.getItem('prefs:noAutoCloseAfterAdd');
                     if (raw2 !== null) setPrefDoNotAutoCloseAfterAdd(raw2 === '1');
@@ -143,6 +148,19 @@ function Cashier({ user }) {
         load();
         return () => { mounted = false; };
     }, [user]);
+
+    const updateSmartSearchPreference = async (value) => {
+        setPrefUseSmartProductSearch(value);
+        try {
+            if (user?.uid) {
+                await setDoc(doc(db, 'users', user.uid), { prefs: { useSmartProductSearch: value } }, { merge: true });
+            } else {
+                localStorage.setItem('prefs:useSmartProductSearch', value ? '1' : '0');
+            }
+        } catch (err) {
+            console.debug('Could not persist smart search preference', err);
+        }
+    };
 
     // Preferences are now loaded from user preferences only
 
@@ -1986,36 +2004,32 @@ function Cashier({ user }) {
                 // We compute the effective autoClose boolean (true => modal will auto-close).
                 autoCloseAfterAdd={!prefDoNotAutoCloseAfterAdd}
                 useSmartSearch={prefUseSmartProductSearch}
+                onSmartSearchChange={updateSmartSearchPreference}
                 photoPromptEnabled={prefPhotoPrompt}
             />
 
             {/* Preferences modal */}
             {showPreferences && (
-                <div className="modal-backdrop" role="dialog" aria-modal="true">
-                    <div className="modal-card">
-                        <h3>Preferencias</h3>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <div className="modal-backdrop cashier-preferences-backdrop" role="dialog" aria-modal="true">
+                    <div className="modal-card cashier-preferences-card">
+                        <div className="cashier-preferences-heading">
+                            <span>Ventas</span>
+                            <h3>Preferencias</h3>
+                            <p>Personaliza el comportamiento de búsqueda y registro.</p>
+                        </div>
+                        <div className="cashier-preferences-options">
+                            <label className={`cashier-preference-row ${prefUseSmartProductSearch ? 'is-enabled' : ''}`}>
                                 <input
                                     type="checkbox"
                                     checked={!!prefUseSmartProductSearch}
-                                    onChange={async (e) => {
-                                        const v = !!e.target.checked;
-                                        setPrefUseSmartProductSearch(v);
-                                        try {
-                                            if (user?.uid) {
-                                                await setDoc(doc(db, 'users', user.uid), { prefs: { useSmartProductSearch: v } }, { merge: true });
-                                            } else {
-                                                localStorage.setItem('prefs:useSmartProductSearch', v ? '1' : '0');
-                                            }
-                                        } catch (err) {
-                                            console.debug('Could not persist pref', err);
-                                        }
-                                    }}
+                                    onChange={(e) => updateSmartSearchPreference(!!e.target.checked)}
                                 />
-                                <span>Búsqueda inteligente (Product Search Modal)</span>
+                                <span>
+                                    <strong>Búsqueda inteligente</strong>
+                                    <small>Actualiza los resultados con coincidencias aproximadas.</small>
+                                </span>
                             </label>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <label className={`cashier-preference-row ${prefPhotoPrompt ? 'is-enabled' : ''}`}>
                                 <input
                                     type="checkbox"
                                     checked={!!prefPhotoPrompt}
@@ -2033,9 +2047,12 @@ function Cashier({ user }) {
                                         }
                                     }}
                                 />
-                                <span>Preguntar por fotos en caja</span>
+                                <span>
+                                    <strong>Preguntar por fotos en caja</strong>
+                                    <small>Permite completar la foto del producto durante la venta.</small>
+                                </span>
                             </label>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <label className={`cashier-preference-row ${prefDoNotAutoCloseAfterAdd ? 'is-enabled' : ''}`}>
                                 <input
                                     type="checkbox"
                                     // Checkbox now means "Do NOT auto-close after add" (inverted semantic)
@@ -2054,11 +2071,14 @@ function Cashier({ user }) {
                                         }
                                     }}
                                 />
-                                <span>No cerrar automáticamente tras agregar producto</span>
+                                <span>
+                                    <strong>No cerrar al agregar</strong>
+                                    <small>Mantiene abierto el buscador después de añadir un producto.</small>
+                                </span>
                             </label>
                         </div>
-                        <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                            <button className="outline secondary" onClick={() => setShowPreferences(false)}>Cerrar</button>
+                        <div className="cashier-preferences-actions">
+                            <button className="cashier-preferences-close" onClick={() => setShowPreferences(false)}>Cerrar</button>
                         </div>
                     </div>
                 </div>

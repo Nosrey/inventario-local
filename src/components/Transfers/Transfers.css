@@ -1,7 +1,10 @@
 @import '../Cashier/Cashier.css';
 
 /* Minimal transfers overrides to adapt cashier layout */
-.transfers-card { padding: 12px; }
+.transfers-card {
+  padding: 12px;
+  background: var(--c-article-gradient);
+}
 /* Give the header more vertical breathing room inside transfers card */
 .transfers-card .cashier-header { padding-top: 8px; padding-bottom: 12px; }
 .transfer-selectors { display:flex; gap:12px; align-items:flex-start; width:100%; margin-bottom:8px; }
@@ -49,7 +52,7 @@
 .transfer-arrow{display:flex;align-items:center;justify-content:center;color:var(--c-text-dim);padding:0 6px; align-self:flex-end}
 
 /* circular arrow container: subtle, no shadow to avoid click impression */
-.transfer-arrow{ width:48px; height:48px; border-radius:24px; background:transparent; border:1px solid rgba(255,255,255,0.03); box-shadow: none; }
+.transfer-arrow{ width:48px; height:48px; border-radius:24px; background:transparent; border:1px solid var(--c-border-soft); box-shadow: none; }
 .transfer-arrow svg{width:20px;height:20px; display:block; margin:0 auto}
 .transfer-arrow svg path{stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round}
 
@@ -61,14 +64,14 @@
 
 /* Dropdown menu for pills */
 .pill-select{ position:relative; }
-.pill-menu{ position:absolute; top:calc(100% + 8px); left:0; min-width:160px; display:flex; flex-direction:column; gap:4px; padding:4px; border-radius:8px; background:var(--c-surface-alt); border:1px solid var(--c-border-soft); box-shadow:0 6px 16px rgba(0,0,0,0.35); z-index:1200; }
+.pill-menu{ position:absolute; top:calc(100% + 8px); left:0; min-width:160px; display:flex; flex-direction:column; gap:4px; padding:4px; border-radius:8px; background:var(--c-surface-alt); border:1px solid var(--c-border-soft); box-shadow:0 6px 16px var(--c-border-soft); z-index:1200; }
 .pill-menu .menu-item{ background:transparent; border:0; padding:.28rem .6rem; border-radius:4px; text-align:left; color:var(--c-text-dim); cursor:pointer; font-weight:500; display:flex; align-items:center; gap:8px; position:relative; transition: background .12s ease, color .12s ease; font-size:0.92rem; }
-.pill-menu .menu-item:hover{ background: rgba(255,255,255,0.02); color:var(--c-text); }
+.pill-menu .menu-item:hover{ background: var(--c-blue-soft); color:var(--c-text); }
 /* active: subtle background and slightly stronger weight — no blue accent */
-.pill-menu .menu-item.active{ color:var(--c-text); font-weight:600; background: rgba(255,255,255,0.02); }
+.pill-menu .menu-item.active{ color:var(--c-text); font-weight:600; background: var(--c-blue-soft); }
 
 /* thin separators between items (like hr, subtle) */
-.pill-menu .menu-item:not(:last-child){ border-bottom: 1px solid rgba(255,255,255,0.03); }
+.pill-menu .menu-item:not(:last-child){ border-bottom: 1px solid var(--c-border-soft); }
 
 @media (max-width:760px){
   /* On mobile, show the arrow pointing down (transfer from the top selector to the bottom)
@@ -113,8 +116,8 @@
 }
 
 .cart-badge.price-badge {
-  background: rgba(var(--c-accent-rgb), 0.1);
-  border-color: rgba(var(--c-accent-rgb), 0.25);
+  background: var(--c-blue-soft);
+  border-color: var(--c-blue-border);
   color: var(--c-accent);
 }
 
@@ -125,7 +128,7 @@
 }
 
 .cart-badge.qty-badge {
-  background: rgba(59, 130, 246, 0.1);
-  border-color: rgba(59, 130, 246, 0.25);
-  color: rgb(59, 130, 246);
+  background: var(--c-blue-soft);
+  border-color: var(--c-blue-border);
+  color: var(--c-accent);
 }

@@ -70,6 +70,14 @@ function formatDateModal(ts) {
 
 function History() {
   const { inventories, usersMap: globalUsersMap } = useData();
+  useEffect(() => {
+    document.body.classList.add('app-theme-active');
+    document.documentElement.classList.add('app-theme-active');
+    return () => {
+      document.body.classList.remove('app-theme-active');
+      document.documentElement.classList.remove('app-theme-active');
+    };
+  }, []);
   const [localUsersMap, setLocalUsersMap] = useState({}); // cache for on-demand fetched users
   const fetchingUidsRef = useRef(new Set());
   const [liveSales, setLiveSales] = useState([]);
@@ -666,7 +674,7 @@ function History() {
                       <div className="transfer-detail">
                         <div><strong>Desde:</strong> {sale.fromInventoryName || sale.fromInventoryId || '—'}</div>
                         <div><strong>Hacia:</strong> {sale.toInventoryName || sale.toInventoryId || '—'}</div>
-                        <table className="items-table">
+                        <table className="items-table mode-transfers">
                           <thead>
                             <tr>
                               <th>Producto</th>
@@ -688,7 +696,7 @@ function History() {
                         </table>
                       </div>
                     ) : (
-                      <table className="items-table">
+                      <table className={`items-table mode-${mode}`}>
                         <thead>
                           <tr>
                             <th>Producto</th>
