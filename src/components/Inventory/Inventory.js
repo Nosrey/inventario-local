@@ -134,7 +134,7 @@ function countActiveFilters(filters) {
 
 // Eliminamos listeners locales: usamos el contexto global
 function Inventory({ user }) {
-  const { loading, productsMap, inventories, brands, settings } = useData();
+  const { loading, productsMap, inventories, brands, settings, isOnline } = useData();
   // Utility: list queued archive jobs (stored in localStorage per product)
   const listArchiveJobsFor = (productId) => {
     try { return JSON.parse(localStorage.getItem(`inventory:archiveJobs:${productId}`) || '[]'); } catch (e) { return []; }
@@ -189,6 +189,7 @@ function Inventory({ user }) {
   };
   const [selectedInventoryId, setSelectedInventoryId] = useState('total');
   const [productToEdit, setProductToEdit] = useState(null);
+  const editInitialQuantitiesRef = React.useRef({});
   const [searchTerm, setSearchTerm] = useState('');
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerSrc, setViewerSrc] = useState(null);
@@ -346,17 +347,27 @@ function Inventory({ user }) {
   const handleEditClick = (productDocId) => {
     const productData = _.cloneDeep(productsMap[productDocId] || {});
 
-    // Incluir TODOS los inventarios, incluso los que tienen 0
-    const inventoryQuantities = inventories.map(inv => ({
-      inventoryId: inv.id,
-      quantity: Number(inv.products?.[productDocId]?.quantity) || 0
-    }));
+    // Incluir TODOS los inventarios, incluso los que tienen 0, y guardar snapshot inicial
+    const initialMap = {};
+    const inventoryQuantities = inventories.map(inv => {
+      const qty = Number(inv.products?.[productDocId]?.quantity) || 0;
+      initialMap[inv.id] = qty;
+      return {
+        inventoryId: inv.id,
+        quantity: qty
+      };
+    });
+    editInitialQuantitiesRef.current = initialMap;
 
     setProductToEdit({ ...productData, docId: productDocId, inventories: inventoryQuantities });
     setIsModalOpen(true);
   };
 
-  const handleCloseModal = () => { setIsModalOpen(false); setProductToEdit(null); };
+  const handleCloseModal = () => {
+    setIsModalOpen(false);
+    setProductToEdit(null);
+    editInitialQuantitiesRef.current = {};
+  };
 
   // Normaliza un nombre: trim, colapsa espacios y convierte a Title Case (Max Glow)
   const normalizeName = (s) => {
@@ -366,7 +377,13 @@ function Inventory({ user }) {
   // Reemplaza COMPLETO handleAddProduct por seteo EXACTO (sin incrementos, sin deltas)
   // NOTE: We accept (productData, progressCb) when called by the modal.
   const handleAddProduct = async (productData, progressCb = () => { }) => {
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      const msg = 'Sin conexión: necesitas internet para guardar cambios en Inventario. Tu formulario sigue abierto sin perderse.';
+      showNotification(msg, 'error', 6000);
+      throw new Error(msg);
+    }
     setIsUpdating(true);
+    let savedOk = false;
     try {
       const { docId, name, price, cost, minQuantity, brandId, inventories: targetInvs = [] } = productData;
       const imageFiles = productData.imageFiles || []; // array of File
@@ -386,7 +403,38 @@ function Inventory({ user }) {
 
       // Use strict null/undefined check to decide edit vs create (avoids falsy pitfalls)
       if (docId !== undefined && docId !== null) {
-        // EDITAR PRODUCTO (incluye updatedAt)
+        // EDITAR PRODUCTO: solo actualizar stock en los inventarios cuya cantidad REALMENTE cambió
+        // (evita pisar ventas hechas en Cashier mientras se editaba nombre, precio o foto)
+        const initialQtyMap = editInitialQuantitiesRef.current || {};
+        const changedInvs = (targetInvs || []).filter((iq) => {
+          const initialQty = initialQtyMap[iq.inventoryId];
+          const nextQty = toInt(iq.quantity);
+          if (initialQty === undefined) return true;
+          return nextQty !== Number(initialQty);
+        });
+
+        // Verificar si algún inventario con cantidad modificada cambió en tiempo real mientras el modal estuvo abierto
+        const concurrentChanges = [];
+        for (const iq of changedInvs) {
+          const invObj = inventories.find((i) => i.id === iq.inventoryId);
+          const liveQty = Number(invObj?.products?.[docId]?.quantity) || 0;
+          const initialQty = Number(initialQtyMap[iq.inventoryId] ?? liveQty);
+          if (liveQty !== initialQty) {
+            concurrentChanges.push(
+              `${invObj?.name || iq.inventoryId}: era ${initialQty}, ahora es ${liveQty} (vas a poner ${toInt(iq.quantity)})`
+            );
+          }
+        }
+        if (concurrentChanges.length > 0) {
+          const proceed = window.confirm(
+            `Atención: el stock cambió mientras editabas este producto (posible venta en caja):\n${concurrentChanges.join('\n')}\n\n¿Seguro que deseas sobrescribirlo con el nuevo valor?`
+          );
+          if (!proceed) {
+            setIsUpdating(false);
+            return;
+          }
+        }
+
         // Use a per-product pending key and transaction to make the edit idempotent
         const pendingKey = user?.uid ? `inventory:pending:product:${docId}:${user.uid}` : `inventory:pending:product:${docId}:anon`;
         let stored = null;
@@ -400,16 +448,16 @@ function Inventory({ user }) {
             const existing = await tx.get(histRef);
             if (existing.exists()) return; // already applied
 
-            // Read all inventory docs first (Firestore requires all reads before any writes)
-            const invRefs = (targetInvs || []).map(iq => doc(db, 'inventories', iq.inventoryId));
+            // Read ONLY changed inventory docs (Firestore requires all reads before writes)
+            const invRefs = changedInvs.map(iq => doc(db, 'inventories', iq.inventoryId));
             const invSnaps = await Promise.all(invRefs.map(r => tx.get(r)));
 
             const prodRef = doc(db, 'products', docId);
             tx.set(prodRef, { ...payload, updatedAt: serverTimestamp() }, { merge: true });
 
-            // apply inventory assignments (use the pre-fetched snapshots)
-            for (let i = 0; i < (targetInvs || []).length; i++) {
-              const iq = targetInvs[i];
+            // Apply inventory assignments ONLY for inventories whose quantity actually changed
+            for (let i = 0; i < changedInvs.length; i++) {
+              const iq = changedInvs[i];
               const q = toInt(iq.quantity);
               const invRef = invRefs[i];
               const invSnap = invSnaps[i];
@@ -425,7 +473,7 @@ function Inventory({ user }) {
               id: opId,
               type: 'product_edit',
               productId: docId,
-              payload: { ...payload, inventories: targetInvs },
+              payload: { ...payload, inventories: changedInvs },
               userId: user?.uid || null,
               createdAt: serverTimestamp()
             });
@@ -699,22 +747,30 @@ function Inventory({ user }) {
       }
 
       // Listeners globales actualizarán la UI
-      // success notification
+      savedOk = true;
       try { showNotification('Producto guardado con éxito.', 'success', 5000); } catch (e) { }
     } catch (err) {
       console.error('Error guardando producto:', err);
-      showNotification(err?.message || 'No se pudo guardar el producto.', 'error');
+      showNotification(err?.message || 'No se pudo guardar el producto. Tus cambios siguen abiertos.', 'error', 6000);
+      throw err;
     } finally {
       setIsUpdating(false);
-      setIsModalOpen(false);
-      setProductToEdit(null);
+      if (savedOk) {
+        setIsModalOpen(false);
+        setProductToEdit(null);
+      }
     }
   };
 
   // NUEVO: eliminar producto (producto + referencia en todos los inventarios)
   const handleDeleteProduct = async (productDocId) => {
     if (!productDocId) return;
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      showNotification('Sin conexión: necesitas internet para eliminar un producto.', 'error', 5000);
+      return;
+    }
     setIsUpdating(true);
+    let deletedOk = false;
     try {
       // Use a per-product pending key + transaction to make delete idempotent
       const pendingKey = user?.uid ? `inventory:pending:product_delete:${productDocId}:${user.uid}` : `inventory:pending:product_delete:${productDocId}:anon`;
@@ -748,13 +804,17 @@ function Inventory({ user }) {
       } finally {
         try { localStorage.removeItem(pendingKey); } catch (e) { }
       }
+      deletedOk = true;
+      showNotification('Producto eliminado correctamente.', 'success', 4000);
     } catch (err) {
       console.error('Error eliminando producto:', err);
       showNotification(err?.message || 'No se pudo eliminar el producto.', 'error');
     } finally {
       setIsUpdating(false);
-      setIsModalOpen(false);
-      setProductToEdit(null);
+      if (deletedOk) {
+        setIsModalOpen(false);
+        setProductToEdit(null);
+      }
     }
   };
 

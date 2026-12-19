@@ -535,14 +535,32 @@
   font-size: 0.76rem;
 }
 
+.nmapm-photo-preview-btn {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  border-radius: 0;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
 .nmapm-photo-preview img {
   display: block;
   width: 100%;
   height: 100%;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
   object-fit: cover;
   cursor: zoom-in;
 }
 
+.nmapm-photo-preview-btn:focus-visible,
 .nmapm-photo-preview img:focus-visible {
   outline: 2px solid var(--nmapm-accent);
   outline-offset: -3px;

@@ -1,12 +1,21 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
-import { collection, query, orderBy, limit, onSnapshot, startAfter, getDocs, doc, writeBatch, increment, serverTimestamp, getDoc } from 'firebase/firestore';
+import { Link } from 'react-router-dom';
+import { collection, query, orderBy, limit, onSnapshot, startAfter, getDocs, doc, runTransaction, increment, serverTimestamp, getDoc, where, Timestamp } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { useData } from '../../context/DataProvider.jsx';
+import { ALL_PAYMENT_LABELS, formatPaymentsSummary } from '../../utils/payments.js';
 import './History.css';
-import { getAuth } from 'firebase/auth'; // <-- add for debugging
 
 const PAGE_SIZE_LIVE = 120;
-const PAGE_SIZE_OLDER = 100;
+const PAGE_SIZE_OLDER = 120;
+const PAGE_SIZE_RANGE = 250;
+
+function toLocalISODate(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 function formatBs(v) {
   return `${(Number(v) || 0).toLocaleString('es-VE')} Bs.`;
@@ -98,70 +107,148 @@ function History() {
 
   const [expanded, setExpanded] = useState(() => new Set());
   const [processingRefunds, setProcessingRefunds] = useState(() => new Set());
+  const hasLoadedOlderRef = useRef(false);
 
   // Nuevo: modal / candidato de reembolso
   const [refundCandidate, setRefundCandidate] = useState(null);
   const [showRefundModal, setShowRefundModal] = useState(false);
   const [showSummaryModal, setShowSummaryModal] = useState(false);
 
-  // Listener real-time últimas ventas/compras según modo
-  useEffect(() => {
-    setLoadingLive(true);
-  const colName = mode === 'sells' ? 'sells' : (mode === 'buys' ? 'buys' : 'transfers');
-  const ref = collection(db, 'history', 'main', colName);
-    const timeField = mode === 'sells' ? 'soldAt' : (mode === 'buys' ? 'boughtAt' : 'transferredAt');
-    const qLive = query(ref, orderBy(timeField, 'desc'), limit(PAGE_SIZE_LIVE));
+  const hasDateFilter = Boolean(dateFrom || dateTo);
 
+  const applyDatePreset = (preset) => {
+    const today = new Date();
+    if (preset === 'today') {
+      const iso = toLocalISODate(today);
+      setDateFrom(iso);
+      setDateTo(iso);
+    } else if (preset === 'yesterday') {
+      const d = new Date(today);
+      d.setDate(d.getDate() - 1);
+      const iso = toLocalISODate(d);
+      setDateFrom(iso);
+      setDateTo(iso);
+    } else if (preset === '7d') {
+      const d = new Date(today);
+      d.setDate(d.getDate() - 6);
+      setDateFrom(toLocalISODate(d));
+      setDateTo(toLocalISODate(today));
+    } else if (preset === '30d') {
+      const d = new Date(today);
+      d.setDate(d.getDate() - 29);
+      setDateFrom(toLocalISODate(d));
+      setDateTo(toLocalISODate(today));
+    }
+  };
+
+  // Carga en vivo (sin filtro de fecha) o consulta directa por rango de fechas en Firestore
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingLive(true);
+    setError('');
+    setOlderSales([]);
+    setCursor(null);
+    setNoMoreOlder(false);
+    hasLoadedOlderRef.current = false;
+
+    const colName = mode === 'sells' ? 'sells' : (mode === 'buys' ? 'buys' : 'transfers');
+    const ref = collection(db, 'history', 'main', colName);
+    const timeField = mode === 'sells' ? 'soldAt' : (mode === 'buys' ? 'boughtAt' : 'transferredAt');
+
+    const mapDoc = (docSnap) => {
+      const data = docSnap.data();
+      const ts = data.soldAt || data.boughtAt || data.transferredAt || null;
+      return {
+        id: docSnap.id,
+        soldAt: ts,
+        type: colName,
+        ...data
+      };
+    };
+
+    if (hasDateFilter) {
+      // Consulta directa a Firestore para el rango elegido (ej. hace 2 semanas o meses atrás)
+      const fetchRange = async () => {
+        try {
+          const clauses = [];
+          if (dateFrom) {
+            const start = new Date(dateFrom + 'T00:00:00');
+            if (!isNaN(start.getTime())) clauses.push(where(timeField, '>=', Timestamp.fromDate(start)));
+          }
+          if (dateTo) {
+            const end = new Date(dateTo + 'T23:59:59.999');
+            if (!isNaN(end.getTime())) clauses.push(where(timeField, '<=', Timestamp.fromDate(end)));
+          }
+          clauses.push(orderBy(timeField, 'desc'));
+          clauses.push(limit(PAGE_SIZE_RANGE));
+
+          const snap = await getDocs(query(ref, ...clauses));
+          if (cancelled) return;
+          const next = snap.docs.map(mapDoc);
+          setLiveSales(next);
+          setCursor(snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null);
+          setNoMoreOlder(snap.size < PAGE_SIZE_RANGE);
+        } catch (err) {
+          if (cancelled) return;
+          console.error('Error querying history by date range:', err);
+          setError('No se pudo consultar el historial para ese rango de fechas.');
+          setLiveSales([]);
+        } finally {
+          if (!cancelled) setLoadingLive(false);
+        }
+      };
+      fetchRange();
+      return () => { cancelled = true; };
+    }
+
+    const qLive = query(ref, orderBy(timeField, 'desc'), limit(PAGE_SIZE_LIVE));
     const unsub = onSnapshot(qLive, (snap) => {
-      const next = snap.docs.map(docSnap => {
-        const data = docSnap.data();
-        // normalize timestamp to soldAt for backward compatibility in UI
-        // for transfers use transferredAt
-        const ts = data.soldAt || data.boughtAt || data.transferredAt || null;
-        return {
-          id: docSnap.id,
-          soldAt: ts,
-          // record original collection type so we can tell buys/sells/transfers reliably
-          type: colName,
-          ...data
-        };
-      });
+      if (cancelled) return;
+      const next = snap.docs.map(mapDoc);
       setLiveSales(next);
-      if (snap.docs.length > 0 && olderSales.length === 0) {
-        setCursor(snap.docs[snap.docs.length - 1]);
+      if (!hasLoadedOlderRef.current) {
+        setCursor(snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null);
+        if (snap.size < PAGE_SIZE_LIVE) setNoMoreOlder(true);
       }
       setLoadingLive(false);
     }, (err) => {
+      if (cancelled) return;
       console.error('Error live history:', err);
       setError('No se pudo cargar el historial reciente.');
       setLoadingLive(false);
     });
 
-    return () => unsub();
-  }, [olderSales.length, mode]);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [mode, hasDateFilter, dateFrom, dateTo]);
 
   const handleLoadMore = useCallback(async () => {
-    if (loadingMore || noMoreOlder || loadingLive) return;
-    if (!cursor) {
-      // Si aún no hay cursor (todavía no llegaron ventas), evita llamada
-      return;
-    }
+    if (loadingMore || noMoreOlder || loadingLive || !cursor) return;
     try {
       setLoadingMore(true);
-  const colName = mode === 'sells' ? 'sells' : (mode === 'buys' ? 'buys' : 'transfers');
-  const ref = collection(db, 'history', 'main', colName);
-  const timeField = mode === 'sells' ? 'soldAt' : (mode === 'buys' ? 'boughtAt' : 'transferredAt');
-      const qOlder = query(
-        ref,
-        orderBy(timeField, 'desc'),
-        startAfter(cursor),
-        limit(PAGE_SIZE_OLDER)
-      );
+      const colName = mode === 'sells' ? 'sells' : (mode === 'buys' ? 'buys' : 'transfers');
+      const ref = collection(db, 'history', 'main', colName);
+      const timeField = mode === 'sells' ? 'soldAt' : (mode === 'buys' ? 'boughtAt' : 'transferredAt');
 
-      const snap = await getDocs(qOlder);
+      const clauses = [];
+      if (dateFrom) {
+        const start = new Date(dateFrom + 'T00:00:00');
+        if (!isNaN(start.getTime())) clauses.push(where(timeField, '>=', Timestamp.fromDate(start)));
+      }
+      if (dateTo) {
+        const end = new Date(dateTo + 'T23:59:59.999');
+        if (!isNaN(end.getTime())) clauses.push(where(timeField, '<=', Timestamp.fromDate(end)));
+      }
+      clauses.push(orderBy(timeField, 'desc'));
+      clauses.push(startAfter(cursor));
+      const pageSize = hasDateFilter ? PAGE_SIZE_RANGE : PAGE_SIZE_OLDER;
+      clauses.push(limit(pageSize));
+
+      const snap = await getDocs(query(ref, ...clauses));
       if (snap.empty) {
         setNoMoreOlder(true);
-        setLoadingMore(false);
         return;
       }
 
@@ -172,23 +259,20 @@ function History() {
         batch.push({ id: docSnap.id, soldAt: ts, type: colName, ...data });
       });
 
+      hasLoadedOlderRef.current = true;
       setOlderSales(prev => [...prev, ...batch]);
+      setCursor(snap.docs[snap.docs.length - 1]);
 
-      // Nuevo cursor (último doc de esta página)
-      const lastDocSnap = snap.docs[snap.docs.length - 1];
-      setCursor(lastDocSnap);
-
-      // Si página menor al tamaño, no hay más
-      if (snap.size < PAGE_SIZE_OLDER) {
+      if (snap.size < pageSize) {
         setNoMoreOlder(true);
       }
     } catch (err) {
       console.error('Error loading older sales:', err);
-      setError('No se pudieron cargar ventas antiguas.');
+      setError('No se pudieron cargar registros antiguos.');
     } finally {
       setLoadingMore(false);
     }
-  }, [loadingMore, noMoreOlder, loadingLive, cursor]);
+  }, [loadingMore, noMoreOlder, loadingLive, cursor, mode, dateFrom, dateTo, hasDateFilter]);
 
   // Merge evitando duplicados
   const allSales = useMemo(() => {
@@ -227,6 +311,8 @@ function History() {
           s.id,
           s.inventoryName,
           s.paymentMethod,
+          s.paymentRef,
+          s.notes,
           s.customer?.name,
           s.customer?.id,
           ...(Array.isArray(s.items) ? s.items.map(i => i.name) : [])
@@ -324,7 +410,7 @@ function History() {
       lines,
       units
     };
-  }, [filteredSales]);
+  }, [filteredSales, mode]);
 
   const toggleExpand = (id) => {
     setExpanded(prev => {
@@ -347,105 +433,98 @@ function History() {
     return () => { document.body.style.overflow = ''; };
   }, [showRefundModal]);
 
-  // Ejecuta el reembolso (lo que antes estaba en handleRefund)
+  // Ejecuta el reembolso de forma atómica e idempotente (evita dobles devoluciones de stock)
   const performRefund = useCallback(async () => {
     const sale = refundCandidate;
-    if (!sale) return;
+    if (!sale || sale.refunded) return;
+    if (processingRefunds.has(sale.id)) return;
     setProcessingRefunds(prev => new Set(prev).add(sale.id));
     setShowRefundModal(false);
 
     try {
-      const batch = writeBatch(db);
+      const type = sale.type || (sale.transferredAt ? 'transfers' : (sale.boughtAt ? 'buys' : (sale.soldAt ? 'sells' : null)));
 
-  // Decide by inspecting the sale object rather than relying on `mode`.
-  // Prefer an explicit `type` (set when loading docs) if present. Detect transfers explicitly.
-  const type = sale.type || (sale.transferredAt ? 'transfers' : (sale.boughtAt ? 'buys' : (sale.soldAt ? 'sells' : null)));
+      // Consolidate quantities by productDocId so each product updates once atomically
+      const qtyByProduct = Object.create(null);
+      for (const it of sale.items || []) {
+        if (!it?.productDocId) {
+          console.warn('performRefund: item sin productDocId, se omite', it);
+          continue;
+        }
+        const q = Number(it.quantity) || 0;
+        if (q <= 0) continue;
+        qtyByProduct[it.productDocId] = (qtyByProduct[it.productDocId] || 0) + q;
+      }
 
-  if (type === 'sells' || (type === null && (mode === 'sells' || sale.soldAt))) {
-        // sell refund logic
-        const sellRef = doc(db, 'history', 'main', 'sells', sale.id);
-        batch.update(sellRef, { refunded: true, refundedAt: serverTimestamp() });
-
+      if (type === 'sells' || (type === null && (mode === 'sells' || sale.soldAt))) {
         if (!sale.inventoryId) {
           throw new Error('Venta sin inventoryId, no se pueden devolver existencias.');
         }
+        const sellRef = doc(db, 'history', 'main', 'sells', sale.id);
         const inventoryRef = doc(db, 'inventories', sale.inventoryId);
 
-        (sale.items || []).forEach(it => {
-          if (!it.productDocId) {
-            console.warn('performRefund: item sin productDocId, se omite', it);
-            return;
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(sellRef);
+          if (!snap.exists() || snap.data()?.refunded === true) return;
+
+          const updates = { updatedAt: serverTimestamp() };
+          for (const [pid, qty] of Object.entries(qtyByProduct)) {
+            updates[`products.${pid}.quantity`] = increment(qty);
           }
-          const fieldPath = `products.${it.productDocId}.quantity`;
-          // add back quantities for sells
-          batch.update(inventoryRef, { [fieldPath]: increment(Number(it.quantity || 0)) });
+          tx.update(sellRef, { refunded: true, refundedAt: serverTimestamp() });
+          tx.update(inventoryRef, updates);
         });
-
-  } else if (type === 'buys' || (type === null && (mode === 'buys' || sale.boughtAt))) {
-        // buy return logic: mark buy as refunded/returned and remove the stock that was added
-        const buyRef = doc(db, 'history', 'main', 'buys', sale.id);
-        batch.update(buyRef, { refunded: true, refundedAt: serverTimestamp() });
-
+      } else if (type === 'buys' || (type === null && (mode === 'buys' || sale.boughtAt))) {
         if (!sale.inventoryId) {
           throw new Error('Compra sin inventoryId, no se pueden quitar existencias.');
         }
+        const buyRef = doc(db, 'history', 'main', 'buys', sale.id);
         const inventoryRef = doc(db, 'inventories', sale.inventoryId);
 
-        (sale.items || []).forEach(it => {
-          if (!it.productDocId) {
-            console.warn('performRefund (buy): item sin productDocId, se omite', it);
-            return;
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(buyRef);
+          if (!snap.exists() || snap.data()?.refunded === true) return;
+
+          const updates = { updatedAt: serverTimestamp() };
+          for (const [pid, qty] of Object.entries(qtyByProduct)) {
+            updates[`products.${pid}.quantity`] = increment(-qty);
           }
-          const fieldPath = `products.${it.productDocId}.quantity`;
-          // reverse the buy: decrement the quantities that were added when the buy was recorded
-          batch.update(inventoryRef, { [fieldPath]: increment(Number(it.quantity || 0) * -1) });
+          tx.update(buyRef, { refunded: true, refundedAt: serverTimestamp() });
+          tx.update(inventoryRef, updates);
         });
-
-  } else if (type === 'transfers' || sale.transferredAt) {
-        // transfers: revert the transferred quantities (move back from dest -> origin)
-        const transferRef = doc(db, 'history', 'main', 'transfers', sale.id);
-        batch.update(transferRef, { refunded: true, refundedAt: serverTimestamp() });
-
-        // ensure we have inventory ids
+      } else if (type === 'transfers' || sale.transferredAt) {
         if (!sale.fromInventoryId || !sale.toInventoryId) {
           throw new Error('Transferencia sin inventoryId en from/to, no se puede revertir.');
         }
-
+        const transferRef = doc(db, 'history', 'main', 'transfers', sale.id);
         const fromInvRef = doc(db, 'inventories', sale.fromInventoryId);
         const toInvRef = doc(db, 'inventories', sale.toInventoryId);
 
-        (sale.items || []).forEach(it => {
-          if (!it.productDocId) {
-            console.warn('performRefund (transfer): item sin productDocId, se omite', it);
-            return;
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(transferRef);
+          if (!snap.exists() || snap.data()?.refunded === true) return;
+
+          const fromUpdates = { updatedAt: serverTimestamp() };
+          const toUpdates = { updatedAt: serverTimestamp() };
+          for (const [pid, qty] of Object.entries(qtyByProduct)) {
+            fromUpdates[`products.${pid}.quantity`] = increment(qty);
+            toUpdates[`products.${pid}.quantity`] = increment(-qty);
           }
-          const fieldPath = `products.${it.productDocId}.quantity`;
-          // revert: add back to origin (from) and subtract from destination (to)
-          batch.update(fromInvRef, { [fieldPath]: increment(Number(it.quantity || 0)) });
-          batch.update(toInvRef, { [fieldPath]: increment(Number(it.quantity || 0) * -1) });
+          tx.update(transferRef, { refunded: true, refundedAt: serverTimestamp() });
+          tx.update(fromInvRef, fromUpdates);
+          tx.update(toInvRef, toUpdates);
         });
-
-  } else {
-        throw new Error('Tipo de historial no soportado para revertir.');
-  }
-
-      await batch.commit();
-
-      // éxito: limpiar mensaje de error y actualizar estado local
-      setError('');
-      // update local lists depending on mode
-      if (mode === 'sells' || sale.soldAt) {
-        setLiveSales(prev => prev.map(s => s.id === sale.id ? { ...s, refunded: true } : s));
-        setOlderSales(prev => prev.map(s => s.id === sale.id ? { ...s, refunded: true } : s));
       } else {
-        setLiveSales(prev => prev.map(s => s.id === sale.id ? { ...s, refunded: true } : s));
-        setOlderSales(prev => prev.map(s => s.id === sale.id ? { ...s, refunded: true } : s));
+        throw new Error('Tipo de historial no soportado para revertir.');
       }
+
+      setError('');
+      setLiveSales(prev => prev.map(s => s.id === sale.id ? { ...s, refunded: true } : s));
+      setOlderSales(prev => prev.map(s => s.id === sale.id ? { ...s, refunded: true } : s));
       setRefundCandidate(null);
-      console.log('Refund/Return committed for', sale.id);
     } catch (err) {
       console.error('Error refunding sale:', err);
-      setError('No se pudo deshacer la venta/compra. Revisa consola de debug.');
+      setError('No se pudo deshacer la venta/compra. Verifica tu conexión e intenta de nuevo.');
     } finally {
       setProcessingRefunds(prev => {
         const next = new Set(prev);
@@ -453,7 +532,7 @@ function History() {
         return next;
       });
     }
-  }, [refundCandidate, mode]);
+  }, [refundCandidate, mode, processingRefunds]);
 
   // We now rely on `usersMap` provided by DataProvider (globalUsersMap) which keeps all users in cache
 
@@ -467,7 +546,7 @@ function History() {
   <div className="history-summary">
           <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center' }}>
             <label style={{ fontSize: '0.9rem' }}>Modo:</label>
-            <select value={mode} onChange={e => { setMode(e.target.value); setOlderSales([]); setCursor(null); }}>
+            <select value={mode} onChange={e => { setMode(e.target.value); setOlderSales([]); setCursor(null); setNoMoreOlder(false); setError(''); }}>
               <option value="sells">Ventas</option>
               <option value="buys">Compras</option>
               <option value="transfers">Transferencias</option>
@@ -524,6 +603,9 @@ function History() {
               <option value="pago_movil">Pago móvil</option>
               <option value="divisa">Divisa</option>
               <option value="efectivo">Efectivo</option>
+              <option value="mixto">Mixto</option>
+              <option value="debt">Deuda</option>
+              <option value="debt_payment">Abono deuda</option>
             </select>
           </div>
         )}
@@ -534,6 +616,15 @@ function History() {
         <div className="filter-group">
           <label>Hasta</label>
           <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} />
+        </div>
+        <div className="filter-group history-date-presets">
+          <label>Atajos</label>
+          <div className="history-preset-row">
+            <button type="button" className="outline secondary" onClick={() => applyDatePreset('today')}>Hoy</button>
+            <button type="button" className="outline secondary" onClick={() => applyDatePreset('yesterday')}>Ayer</button>
+            <button type="button" className="outline secondary" onClick={() => applyDatePreset('7d')}>7d</button>
+            <button type="button" className="outline secondary" onClick={() => applyDatePreset('30d')}>30d</button>
+          </div>
         </div>
         <div className="filter-group grow">
           <label>Búsqueda</label>
@@ -605,7 +696,7 @@ function History() {
                 {mode === 'sells' ? (
                   <div className="h-col method">
                     <span className={`pm-badge pm-${sale.paymentMethod || 'na'}`}>
-                      {(sale.paymentMethod || '').replace('_', ' ') || '—'}
+                      {ALL_PAYMENT_LABELS[sale.paymentMethod] || (sale.paymentMethod || '').replace('_', ' ') || '—'}
                     </span>
                   </div>
                 ) : (mode === 'buys' ? (
@@ -613,7 +704,16 @@ function History() {
                 ) : null)}
                 <div className="h-col lines">{sale.summary?.productLines ?? sale.items?.length ?? 0}</div>
                 <div className="h-col items">{sale.summary?.itemCount ?? 0}</div>
-                {mode !== 'transfers' && <div className="h-col totalbs">{formatBs(sale.totals?.bs)}</div>}
+                {mode !== 'transfers' && (
+                  <div className="h-col totalbs">
+                    {formatBs(sale.totals?.bs)}
+                    {(sale.paymentMethod === 'debt' || sale.recordType === 'debt_sale') && sale.debtOriginalTotals?.bs > 0 && (
+                      <small style={{ display: 'block', opacity: 0.7, fontSize: '0.68rem' }}>
+                        (Deuda: {formatBs(sale.debtOriginalTotals.bs)})
+                      </small>
+                    )}
+                  </div>
+                )}
                 {mode !== 'transfers' && <div className="h-col totalusd">{mode === 'sells' ? formatUSD(sale.totals?.usdAdjusted) : formatUSD((sale.items || []).reduce((acc,it) => acc + ((Number(it.unitCostUSD)||0) * (Number(it.quantity)||0)), 0))}</div>}
                 <div className="h-col expand">
                   <button
@@ -634,6 +734,18 @@ function History() {
                           <div><strong>Cédula:</strong> {sale.customer?.id || '—'}</div>
                           <div><strong>Teléfono:</strong> {sale.customer?.phone || '—'}</div>
                           <div><strong>Dirección:</strong> {sale.customer?.address || '—'}</div>
+                          {sale.receivedBy && (
+                            <div><strong>Recibió:</strong> {sale.receivedBy}</div>
+                          )}
+                          {Array.isArray(sale.payments) && sale.payments.length > 0 && (
+                            <div className="notes"><strong>Pagos:</strong> {formatPaymentsSummary(sale.payments)}</div>
+                          )}
+                          {sale.paymentRef && (
+                            <div><strong>Ref.:</strong> {sale.paymentRef}</div>
+                          )}
+                          {Number(sale.discountPercent) > 0 && (
+                            <div><strong>Descuento:</strong> -{sale.discountPercent}% ({formatBs(sale.discountBs)})</div>
+                          )}
                           {sale.notes && (
                             <div className="notes"><strong>Notas:</strong> {sale.notes}</div>
                           )}
@@ -644,8 +756,28 @@ function History() {
                         </>
                       )}
                       <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '.5rem' }}>
-                        {/* For sells show 'Deshacer venta', for buys show 'Devolver compra'. For transfers show 'Deshacer transferencia'. */}
-                        {sale.type === 'transfers' || sale.transferredAt ? (
+                        {/* Deudas y abonos de deuda solo se gestionan/deshacen desde la pestaña Deudas */}
+                        {mode === 'sells' && (
+                          sale.paymentMethod === 'debt' ||
+                          sale.recordType === 'debt_sale' ||
+                          sale.paymentMethod === 'debt_payment' ||
+                          sale.recordType === 'debt_payment'
+                        ) ? (
+                          isRefunded ? (
+                            <div className="refunded-label">
+                              {sale.paymentMethod === 'debt_payment' ? 'Abono deshecho' : 'Deuda anulada'}
+                            </div>
+                          ) : (
+                            <Link
+                              to="/debts"
+                              className="outline secondary small-btn"
+                              style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
+                              title="Las deudas y abonos deben gestionarse o deshacerse desde Deudas para mantener el orden"
+                            >
+                              Deshacer desde Deudas →
+                            </Link>
+                          )
+                        ) : (sale.type === 'transfers' || sale.transferredAt ? (
                           !isRefunded ? (
                             <button
                               className="outline danger small-btn"
@@ -667,7 +799,7 @@ function History() {
                           </button>
                         ) : (
                           <div className="refunded-label">{mode === 'sells' ? 'Venta reembolsada' : 'Compra devuelta'}</div>
-                        ))}
+                        )))}
                       </div>
                     </div>
                     {sale.type === 'transfers' || sale.transferredAt ? (
@@ -686,7 +818,14 @@ function History() {
                           <tbody>
                             {(sale.items || []).map(it => (
                               <tr key={it.productDocId || `${it.name}-${Math.random()}`}>
-                                <td>{it.name}</td>
+                                <td>
+                                {it.name}
+                                {mode === 'sells' && it.stockBefore !== undefined && it.stockAfter !== undefined && (
+                                  <small style={{ display: 'block', opacity: 0.72, fontSize: '0.72rem' }}>
+                                    Stock: {it.stockBefore} → {it.stockAfter}
+                                  </small>
+                                )}
+                              </td>
                                 <td>{it.quantity}</td>
                                 <td>{(it.originBefore ?? '—') + ' → ' + (it.originAfter ?? '—')}</td>
                                 <td>{(it.destBefore ?? '—') + ' → ' + (it.destAfter ?? '—')}</td>
@@ -694,6 +833,13 @@ function History() {
                             ))}
                           </tbody>
                         </table>
+                      </div>
+                    ) : (sale.paymentMethod === 'debt_payment' || sale.recordType === 'debt_payment') ? (
+                      <div className="transfer-detail">
+                        <div><strong>Tipo:</strong> Abono a deuda (sin movimiento de productos)</div>
+                        {Array.isArray(sale.payments) && sale.payments.length > 0 && (
+                          <div><strong>Desglose:</strong> {formatPaymentsSummary(sale.payments)}</div>
+                        )}
                       </div>
                     ) : (
                       <table className={`items-table mode-${mode}`}>
@@ -710,7 +856,14 @@ function History() {
                         <tbody>
                           {(sale.items || []).map(it => (
                             <tr key={it.productDocId || `${it.name}-${Math.random()}`}>
-                              <td>{it.name}</td>
+                              <td>
+                                {it.name}
+                                {mode === 'sells' && it.stockBefore !== undefined && it.stockAfter !== undefined && (
+                                  <small style={{ display: 'block', opacity: 0.72, fontSize: '0.72rem' }}>
+                                    Stock: {it.stockBefore} → {it.stockAfter}
+                                  </small>
+                                )}
+                              </td>
                               <td>{it.quantity}</td>
                               {mode === 'sells' ? (
                                 <>
@@ -748,17 +901,21 @@ function History() {
       </div>
 
       <div className="history-footer-actions">
-        {!noMoreOlder && filteredSales.length > 0 && (
+        {!noMoreOlder && cursor && (
           <button
             className="outline"
-            disabled={loadingMore || loadingLive || !cursor}
+            disabled={loadingMore || loadingLive}
             onClick={handleLoadMore}
           >
-            {loadingMore ? 'Cargando...' : 'Cargar más antiguas'}
+            {loadingMore
+              ? 'Cargando...'
+              : (filteredSales.length === 0
+                  ? 'Buscar en registros más antiguos'
+                  : (hasDateFilter ? 'Cargar más en este rango' : 'Cargar más antiguas'))}
           </button>
         )}
-        {noMoreOlder && (
-          <span className="no-more">No hay más</span>
+        {noMoreOlder && allSales.length > 0 && (
+          <span className="no-more">No hay más registros{hasDateFilter ? ' en este rango de fechas' : ''}</span>
         )}
       </div>
 

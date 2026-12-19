@@ -1,17 +1,27 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, useHistory, useLocation } from 'react-router-dom';
 import './Navbar.css';
-import { getFirestore, doc, getDoc } from 'firebase/firestore';
-import { app } from '../../firebase.js';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../../firebase.js';
+import { useData } from '../../context/DataProvider.jsx';
+import { formatBs, formatUSD } from '../../utils/currency.js';
+import { ALL_PAYMENT_LABELS } from '../../utils/payments.js';
 
 function Navbar({ title, rightContent, onLogout, user }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  // start as null so we can wait for the real value from Firestore
-  // and avoid performing redirects with a stale default
+  const [queueModalOpen, setQueueModalOpen] = useState(false);
+  const [syncMessage, setSyncMessage] = useState('');
   const [accessLevel, setAccessLevel] = useState(null);
   const history = useHistory();
   const location = useLocation();
-  const db = getFirestore(app);
+  const {
+    isOnline,
+    pendingSales,
+    isSyncingQueue,
+    syncPendingSales,
+    discardPendingSale,
+    openDebtsCount,
+  } = useData();
 
   useEffect(() => {
     let mounted = true;
@@ -34,14 +44,13 @@ function Navbar({ title, rightContent, onLogout, user }) {
     }
     fetchAccess();
     return () => { mounted = false; };
-  }, [user?.uid, db]);
+  }, [user?.uid]);
 
   // Redirect if user with low accessLevel tries to visit disallowed route
   useEffect(() => {
-    // don't redirect until we know the user's access level
     if (accessLevel === null) return;
 
-    const allowed = ['/cashier', '/settings', '/'];
+    const allowed = ['/cashier', '/debts', '/settings', '/'];
     if (accessLevel <= 1) {
       const path = location.pathname;
       if (!allowed.includes(path)) {
@@ -50,132 +59,222 @@ function Navbar({ title, rightContent, onLogout, user }) {
     }
   }, [accessLevel, location.pathname, history]);
 
-  const toggleMenu = () => setMenuOpen(!menuOpen);
+  const toggleMenu = () => setMenuOpen((v) => !v);
+  const closeMenu = () => setMenuOpen(false);
 
-  const activeStyle = {
-    '--background-color': 'var(--contrast)',
-    '--color': 'var(--contrast-inverse)'
+  const pendingCount = pendingSales.length;
+  const statusVariant = !isOnline
+    ? 'offline'
+    : pendingCount > 0
+      ? 'pending'
+      : 'online';
+
+  const statusText = !isOnline
+    ? (pendingCount > 0 ? `Sin conexión · ${pendingCount}` : 'Sin conexión')
+    : isSyncingQueue
+      ? `Subiendo (${pendingCount})…`
+      : pendingCount > 0
+        ? `${pendingCount} pend.`
+        : 'En línea';
+
+  const handleManualSync = async () => {
+    setSyncMessage('');
+    const res = await syncPendingSales();
+    if (res.syncedCount > 0 && res.remainingCount === 0) {
+      setSyncMessage(`Se sincronizaron ${res.syncedCount} venta(s) correctamente.`);
+    } else if (res.syncedCount > 0) {
+      setSyncMessage(`Sincronizadas ${res.syncedCount}. Quedan ${res.remainingCount} pendiente(s).`);
+    } else if (res.lastError) {
+      setSyncMessage(res.lastError);
+    }
   };
 
+  const navItems = [
+    { to: '/cashier', label: 'Ventas', show: true },
+    { to: '/debts', label: 'Deudas', badge: openDebtsCount, show: true },
+    { to: '/buys', label: 'Compras', show: accessLevel >= 3 },
+    { to: '/inventory', label: 'Inventario', show: accessLevel > 1 },
+    { to: '/transfers', label: 'Transferencias', show: accessLevel > 1 },
+    { to: '/history', label: 'Historial', show: accessLevel >= 3 },
+    { to: '/settings', label: 'Config', show: true },
+  ].filter((item) => item.show);
+
   return (
-    <nav className="container-fluid">
-      <ul>
-        <li>
-          <strong className="navbar-title">{title}</strong>
-        </li>
-      </ul>
+    <>
+      <nav className="app-navbar container-fluid" aria-label="Navegación principal">
+        <div className="app-navbar-inner">
+          <div className="navbar-brand-group">
+            <strong className="navbar-title">{title}</strong>
+            <button
+              type="button"
+              className={`net-status-pill is-${statusVariant}`}
+              onClick={() => { setSyncMessage(''); setQueueModalOpen(true); }}
+              title="Estado de conexión y ventas pendientes por sincronizar"
+            >
+              <span className="net-status-dot" aria-hidden="true" />
+              <span>{statusText}</span>
+            </button>
+          </div>
 
-      {/* Menú para escritorio */}
-      <ul className="desktop-nav">
-        <li>
-          <NavLink to="/cashier" role="button" className="contrast outline" activeStyle={activeStyle}>
-            Ventas
-          </NavLink>
-        </li>
-
-        {accessLevel >= 3 && (
-          <li>
-            <NavLink to="/buys" role="button" className="contrast outline" activeStyle={activeStyle}>
-              Compras
-            </NavLink>
-          </li>
-        )}
-
-        {accessLevel > 1 && (
-          <li>
-            <NavLink to="/inventory" role="button" className="contrast outline" activeStyle={activeStyle}>
-              Inventario
-            </NavLink>
-          </li>
-        )}
-
-        {accessLevel >= 3 && (
-          <li>
-            <NavLink to="/history" role="button" className="contrast outline" activeStyle={activeStyle}>
-              Historial
-            </NavLink>
-          </li>
-        )}
-        {accessLevel > 1 && (
-          <li>
-            <NavLink to="/transfers" role="button" className="contrast outline" activeStyle={activeStyle}>
-              Transferencias
-            </NavLink>
-          </li>
-        )}
-
-        <li>
-          <NavLink to="/settings" role="button" className="contrast outline" activeStyle={activeStyle}>
-            Configuración
-          </NavLink>
-        </li>
-
-        <li>
-          <button className="contrast outline normalized-button" onClick={onLogout}>Cerrar sesión</button>
-        </li>
-      </ul>
-
-      {/* Botón de hamburguesa para móvil */}
-      <div className="hamburger" onClick={toggleMenu}>
-        <div className="line"></div>
-        <div className="line"></div>
-        <div className="line"></div>
-      </div>
-
-      {/* Menú desplegable para móvil */}
-      {menuOpen && (
-        <div className="mobile-nav">
-          <ul>
+          <ul className="desktop-nav">
+            {navItems.map((item) => (
+              <li key={item.to}>
+                <NavLink
+                  to={item.to}
+                  className="app-nav-link"
+                  activeClassName="is-active"
+                >
+                  <span>{item.label}</span>
+                  {item.badge > 0 && (
+                    <span className="nav-badge" aria-label={`${item.badge} deudas abiertas`}>
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </NavLink>
+              </li>
+            ))}
             <li>
-              <NavLink to="/cashier" role="button" className="contrast outline" onClick={toggleMenu} activeStyle={activeStyle}>
-                Ventas
-              </NavLink>
-            </li>
-
-            {accessLevel >= 3 && (
-              <li>
-                <NavLink to="/buys" role="button" className="contrast outline" onClick={toggleMenu} activeStyle={activeStyle}>
-                  Compras
-                </NavLink>
-              </li>
-            )}
-
-            {accessLevel > 1 && (
-              <li>
-                <NavLink to="/inventory" role="button" className="contrast outline" onClick={toggleMenu} activeStyle={activeStyle}>
-                  Inventario
-                </NavLink>
-              </li>
-            )}
-
-            {accessLevel >= 3 && (
-              <li>
-                <NavLink to="/history" role="button" className="contrast outline" onClick={toggleMenu} activeStyle={activeStyle}>
-                  Historial
-                </NavLink>
-              </li>
-            )}
-            {accessLevel > 1 && (
-              <li>
-                <NavLink to="/transfers" role="button" className="contrast outline" onClick={toggleMenu} activeStyle={activeStyle}>
-                  Transferencias
-                </NavLink>
-              </li>
-            )}
-
-            <li>
-              <NavLink to="/settings" role="button" className="contrast outline" onClick={toggleMenu} activeStyle={activeStyle}>
-                Configuración
-              </NavLink>
-            </li>
-
-            <li>
-              <button className="contrast outline" onClick={onLogout}>Cerrar sesión</button>
+              <button type="button" className="app-nav-logout" onClick={onLogout}>
+                Salir
+              </button>
             </li>
           </ul>
+
+          <button
+            type="button"
+            className={`hamburger${menuOpen ? ' is-open' : ''}`}
+            onClick={toggleMenu}
+            aria-label="Abrir menú"
+            aria-expanded={menuOpen}
+          >
+            <span className="line" />
+            <span className="line" />
+            <span className="line" />
+          </button>
+        </div>
+
+        {menuOpen && (
+          <div className="mobile-nav">
+            <ul>
+              {navItems.map((item) => (
+                <li key={item.to}>
+                  <NavLink
+                    to={item.to}
+                    className="app-nav-link"
+                    activeClassName="is-active"
+                    onClick={closeMenu}
+                  >
+                    <span>{item.label}</span>
+                    {item.badge > 0 && (
+                      <span className="nav-badge">{item.badge > 99 ? '99+' : item.badge}</span>
+                    )}
+                  </NavLink>
+                </li>
+              ))}
+              <li>
+                <button type="button" className="app-nav-logout" onClick={() => { closeMenu(); onLogout(); }}>
+                  Cerrar sesión
+                </button>
+              </li>
+            </ul>
+          </div>
+        )}
+      </nav>
+
+      {queueModalOpen && (
+        <div className="queue-modal-backdrop" role="dialog" aria-modal="true" aria-label="Ventas pendientes de sincronización" onMouseDown={(e) => { if (e.target === e.currentTarget) setQueueModalOpen(false); }}>
+          <div className="queue-modal-card">
+            <header className="queue-modal-header">
+              <div>
+                <h3>Sincronización y Ventas Pendientes</h3>
+                <p>
+                  Estado actual:{' '}
+                  <strong className={`queue-state-text is-${statusVariant}`}>
+                    {isOnline ? 'Con conexión' : 'Sin conexión a internet'}
+                  </strong>
+                </p>
+              </div>
+              <button type="button" className="queue-modal-close" onClick={() => setQueueModalOpen(false)} aria-label="Cerrar">×</button>
+            </header>
+
+            <div className="queue-modal-body">
+              {syncMessage && <div className="queue-sync-feedback">{syncMessage}</div>}
+
+              {pendingSales.length === 0 ? (
+                <div className="queue-empty">
+                  Todas las ventas están sincronizadas en la base de datos.
+                </div>
+              ) : (
+                <div className="queue-list">
+                  {pendingSales.map((sale) => (
+                    <div key={sale.saleId} className="queue-item">
+                      <div className="queue-item-top">
+                        <div>
+                          <strong>{sale.inventoryName || sale.inventoryId}</strong>
+                          <span className="queue-item-time">
+                            {new Date(sale.createdAt || sale.queuedAt || Date.now()).toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                        <span className={`queue-badge is-${sale.status || 'pending'}`}>
+                          {sale.status === 'syncing' ? 'Subiendo…' : sale.status === 'failed' ? 'Error' : 'Pendiente'}
+                        </span>
+                      </div>
+
+                      <div className="queue-item-meta">
+                        <span>{formatBs(sale.totals?.bs)} ({formatUSD(sale.totals?.usdAdjusted)})</span>
+                        <span>· {ALL_PAYMENT_LABELS[sale.paymentMethod] || sale.paymentMethod || 'Sin método'}</span>
+                        {sale.paymentRef && <span>· Ref: {sale.paymentRef}</span>}
+                      </div>
+
+                      <div className="queue-item-items">
+                        {(sale.items || []).map((it) => `${it.quantity}× ${it.name}`).join(', ')}
+                      </div>
+
+                      {sale.lastError && (
+                        <div className="queue-item-error">
+                          Último intento ({sale.attempts || 1}): {sale.lastError}
+                        </div>
+                      )}
+
+                      <div className="queue-item-actions">
+                        <button
+                          type="button"
+                          className="queue-discard-btn"
+                          disabled={isSyncingQueue}
+                          onClick={() => {
+                            if (window.confirm('¿Descartar esta venta pendiente? Solo hazlo si ya confirmaste que no debe descontarse del inventario.')) {
+                              discardPendingSale(sale.saleId);
+                            }
+                          }}
+                        >
+                          Descartar
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <footer className="queue-modal-footer">
+              <button type="button" className="queue-btn secondary" onClick={() => setQueueModalOpen(false)}>
+                Cerrar
+              </button>
+              {pendingSales.length > 0 && (
+                <button
+                  type="button"
+                  className="queue-btn primary"
+                  disabled={!isOnline || isSyncingQueue}
+                  onClick={handleManualSync}
+                >
+                  {isSyncingQueue ? 'Sincronizando…' : 'Sincronizar ahora'}
+                </button>
+              )}
+            </footer>
+          </div>
         </div>
       )}
-    </nav>
+    </>
   );
 }
 

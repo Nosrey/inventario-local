@@ -100,16 +100,17 @@ function NewModalAddProductModal({
         inventoryId: inv.id,
         quantity: Number(savedQuantities.get(inv.id)) || 0
       })));
-      // Manejo de previews (igual que antes)
+      // Manejo de previews (no mostrar nombres técnicos como "existing-thumb")
       const previews = [];
       try {
         const fullImage = productToEdit.image || null;
         if (productToEdit.thumbnails && Array.isArray(productToEdit.thumbnails) && productToEdit.thumbnails.length) {
-          for (const t of productToEdit.thumbnails) previews.push({ name: 'existing-thumb', url: t, viewerUrl: fullImage || t, size: 0, existing: true });
-        } else if (productToEdit.thumbnail) {
-          previews.push({ name: 'existing-thumb', url: productToEdit.thumbnail, viewerUrl: fullImage || productToEdit.thumbnail, size: 0, existing: true });
+          for (const t of productToEdit.thumbnails) previews.push({ name: 'Imagen guardada', url: t, viewerUrl: fullImage || t, size: 0, existing: true });
+        } else if (productToEdit.thumbnailWebp || productToEdit.thumbnail) {
+          const thumbUrl = productToEdit.thumbnailWebp || productToEdit.thumbnail;
+          previews.push({ name: 'Imagen guardada', url: thumbUrl, viewerUrl: fullImage || thumbUrl, size: 0, existing: true });
         } else if (productToEdit.image) {
-          previews.push({ name: 'existing-image', url: productToEdit.image, viewerUrl: productToEdit.image, size: 0, existing: true });
+          previews.push({ name: 'Imagen guardada', url: productToEdit.image, viewerUrl: productToEdit.image, size: 0, existing: true });
         }
       } catch (e) { /* ignore */ }
       setImagePreviews(previews);
@@ -159,9 +160,13 @@ function NewModalAddProductModal({
     }
   }, [inventories, isOpen, productToEdit, inventoryQuantities]);
 
-  // basic cleanup for object URLs
+  // basic cleanup for blob object URLs only
   useEffect(() => () => {
-    imagePreviews.forEach(p => p.url && URL.revokeObjectURL(p.url));
+    imagePreviews.forEach(p => {
+      if (!p.existing && p.url && String(p.url).startsWith('blob:')) {
+        URL.revokeObjectURL(p.url);
+      }
+    });
   }, [imagePreviews]);
 
   useEffect(() => {
@@ -193,7 +198,7 @@ function NewModalAddProductModal({
     const adjustedBsRounded10 = Math.ceil(adjustedBsRaw / 10) * 10;
     const adjustedBsLabel = `${adjustedBsRounded10.toLocaleString('es-VE')} Bs.`;
     return { adjustedUSDLabel, adjustedBsLabel };
-  })
+  }, [price, adjustUSD, appSettings?.dolarBCV]);
 
   const handleFiles = (e) => {
     const files = Array.from(e.target.files || []);
@@ -287,7 +292,6 @@ function NewModalAddProductModal({
       if (!createdId) { showNotification('Marca creada, pero no se pudo resolver su id. Revisa la consola.', 'error'); console.error('createBrand: no id', { created, brands }); setIsCreatingBrand(false); return; }
       setBrandId(createdId);
       setNewBrandName('');
-      clearFileInputAndPreviews();
       setIsNewBrandOpen(false);
     } catch (err) {
       console.error('createBrand error', err);
@@ -350,7 +354,6 @@ function NewModalAddProductModal({
         setInventoryQuantities(prev => [...prev, { inventoryId: createdId, quantity: 0 }]);
       }
       setNewInventoryName('');
-      clearFileInputAndPreviews();
       setIsNewInventoryOpen(false);
     } catch (err) {
       console.error('createInventory error', err);
@@ -455,21 +458,28 @@ function NewModalAddProductModal({
                 <div className="nmapm-photo-card">
                   <div className="nmapm-photo-preview">
                     {imagePreviews.length > 0 ? (
-                      <img
-                        src={imagePreviews[0].url}
-                        alt={name ? `Foto de ${name}` : 'Vista previa del producto'}
-                        role="button"
-                        tabIndex={0}
+                      <button
+                        type="button"
+                        className="nmapm-photo-preview-btn"
+                        aria-label={name ? `Ver foto de ${name} en grande` : 'Ver vista previa en grande'}
                         onClick={() => { setViewerSrc(imagePreviews[0].viewerUrl || imagePreviews[0].url); setViewerOpen(true); }}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setViewerSrc(imagePreviews[0].viewerUrl || imagePreviews[0].url); setViewerOpen(true); } }}
-                      />
+                      >
+                        <img
+                          src={imagePreviews[0].url}
+                          alt={name ? `Foto de ${name}` : 'Vista previa del producto'}
+                        />
+                      </button>
                     ) : (
                       <span aria-hidden="true">Sin foto</span>
                     )}
                   </div>
                   <div className="nmapm-photo-content">
                     <strong>{imagePreviews.length ? 'Foto del producto' : 'Añade una foto'}</strong>
-                    <span>{imagePreviews.length ? imagePreviews[0].name : 'Elige una imagen guardada o toma una nueva con la cámara.'}</span>
+                    <span>
+                      {imagePreviews.length
+                        ? (imagePreviews[0].existing ? 'Toca la miniatura para verla en grande.' : imagePreviews[0].name)
+                        : 'Elige una imagen guardada o toma una nueva con la cámara.'}
+                    </span>
                     <div className="nmapm-photo-actions">
                       <button type="button" className="nmapm-upload-btn" onClick={() => fileRef.current?.click()}>
                         Elegir de galería
@@ -488,7 +498,6 @@ function NewModalAddProductModal({
                         <img
                           src={p.url}
                           alt={p.name}
-                          role="button"
                           tabIndex={0}
                           onClick={(e) => { e.preventDefault(); e.stopPropagation(); setViewerSrc(p.viewerUrl || p.url); setViewerOpen(true); }}
                           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); setViewerSrc(p.viewerUrl || p.url); setViewerOpen(true); } }}
@@ -618,8 +627,8 @@ function NewModalAddProductModal({
               <div className="nmapm-confirm-card">
                 <div className="nmapm-confirm-text">¿Seguro que deseas eliminar este producto?</div>
                 <div className="nmapm-confirm-actions">
-                  <button className="nmapm-btn" onClick={() => setShowDeleteConfirm(false)} disabled={loading}>No</button>
-                  <button className="nmapm-btn danger" onClick={async () => {
+                  <button type="button" className="nmapm-btn" onClick={() => setShowDeleteConfirm(false)} disabled={loading}>No</button>
+                  <button type="button" className="nmapm-btn danger" onClick={async () => {
                     try {
                       setShowDeleteConfirm(false);
                       await onDeleteProduct && onDeleteProduct(productToEdit?.docId);

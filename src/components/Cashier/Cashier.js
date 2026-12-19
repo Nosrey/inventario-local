@@ -1,45 +1,151 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { smartSearch } from '../../utils/smartSearch.js';
-import { doc, getDoc, setDoc, serverTimestamp, collection, getDocs, writeBatch, onSnapshot, query, where, limit, runTransaction, increment } from 'firebase/firestore';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import {
+    doc,
+    getDoc,
+    setDoc,
+    collection,
+    getDocs,
+    query,
+    where,
+    orderBy,
+    Timestamp,
+} from 'firebase/firestore';
 import QtyButton from '../UI/QtyButton';
 import { db } from '../../firebase.js';
 import { useData } from '../../context/DataProvider.jsx';
 import ProductSearchModal from './ProductSearchModal/ProductSearchModal.js';
 import ImageViewerModal from '../ImageViewerModal/ImageViewerModal';
 import AddProductButton from '../AddProductButton/AddProductButton.js';
+import MultiPaymentEditor from '../UI/MultiPaymentEditor.jsx';
+import {
+    calculateAmounts,
+    calculateCartTotals,
+    calculatePaymentChange,
+    formatBs,
+    formatSplitUsdBs,
+    formatUSD,
+    to2,
+} from '../../utils/currency.js';
+import {
+    ALL_PAYMENT_LABELS,
+    getMethodCurrency,
+    summarizePaymentLines,
+} from '../../utils/payments.js';
+import {
+    createDebtSaleInFirestore,
+    to4,
+} from '../../utils/debts.js';
+import {
+    commitSaleToFirestore,
+    enqueueSale,
+    generateSaleId,
+    getPendingReservedMap,
+    isRetryableSyncError,
+} from '../../utils/salesQueue.js';
 import './Cashier.css';
 
-// 1. Función de cálculo de precios con la nueva salida (Bs redondeado hacia arriba a múltiplo de 10)
-const calculateAmounts = (amountUSD, bcvRate, paraleloRate) => {
-    const safe = (n) => (typeof n === 'number' && isFinite(n) ? n : 0);
-    const usd = safe(amountUSD);
-    const bcv = safe(bcvRate);
-    const par = safe(paraleloRate);
+const PAYMENT_METHODS = [
+    { id: 'punto', label: 'Punto' },
+    { id: 'pago_movil', label: 'Pago móvil' },
+    { id: 'divisa', label: 'Divisa ($)' },
+    { id: 'efectivo', label: 'Efectivo Bs' },
+    { id: 'mixto', label: 'Varios (2+)' },
+    { id: 'debt', label: 'Deuda / Fiar' },
+];
 
-    if (usd <= 0 || bcv <= 0 || par <= 0) {
-        return { bs: 0, usdAdjusted: usd, usdInt: 0, bsDecimals: 0 };
+const QUICK_DISCOUNTS = [0, 5, 10, 15];
+
+const createEmptyCustomer = () => ({ name: '', phone: '', address: '' });
+const createEmptyDebtInfo = () => ({ customerName: '', customerPhone: '', receivedBy: '', dueNote: '' });
+
+const createEmptyTab = (id) => ({
+    id: String(id),
+    name: String(id),
+    cart: [],
+    customer: createEmptyCustomer(),
+    notes: '',
+    paymentMethod: '',
+    paymentRef: '',
+    paymentLines: [],
+    debtInfo: createEmptyDebtInfo(),
+    discountPercent: 0,
+    tenderUsd: '',
+    tenderBs: '',
+});
+
+const createInitialTabs = () => Array.from({ length: 9 }, (_, i) => createEmptyTab(i + 1));
+
+const normalizeTab = (rawTab, fallbackId) => {
+    const id = String(fallbackId);
+    if (!rawTab || typeof rawTab !== 'object') return createEmptyTab(id);
+    const cust = rawTab.customer || {};
+    // Preserve any legacy customer.notes into tab.notes if tab.notes is empty
+    const notes = typeof rawTab.notes === 'string'
+        ? rawTab.notes
+        : (typeof cust.notes === 'string' ? cust.notes : '');
+
+    // Deduplicate and drop invalid/zero items
+    const dedup = new Map();
+    for (const item of Array.isArray(rawTab.cart) ? rawTab.cart : []) {
+        const key = item?.docId || item?.id;
+        const qty = Number(item?.quantity) || 0;
+        if (!key || qty <= 0) continue;
+        if (dedup.has(key)) {
+            const prev = dedup.get(key);
+            dedup.set(key, { ...prev, quantity: prev.quantity + qty });
+        } else {
+            dedup.set(key, { ...item, docId: key, quantity: qty });
+        }
     }
 
-    const precioBsExact = usd * par;     // USD -> Bs (paralelo)
-    // redondeo normal primero (como antes)
-    const bsRaw = Math.ceil(precioBsExact);
-    // NUEVO: redondear hacia arriba al siguiente múltiplo de 10
-    const bsRounded10 = Math.ceil(bsRaw / 10) * 10;
+    const rawDebt = rawTab.debtInfo || {};
+    const safeLines = Array.isArray(rawTab.paymentLines)
+        ? rawTab.paymentLines.map((l, idx) => ({
+            id: l?.id || `restored_${id}_${idx}`,
+            method: l?.method || 'pago_movil',
+            amount: l?.amount !== undefined && l?.amount !== null ? String(l.amount) : '',
+            ref: typeof l?.ref === 'string' ? l.ref : '',
+        }))
+        : [];
 
-    const usdAdjusted = precioBsExact / bcv; // Bs -> USD (BCV)
-    const usdInt = Math.floor(usdAdjusted);
-    const bsDecimals = Math.ceil((usdAdjusted - usdInt) * bcv);
-
-    return { bs: bsRounded10, usdAdjusted, usdInt, bsDecimals };
+    return {
+        id,
+        name: id,
+        cart: Array.from(dedup.values()),
+        customer: {
+            name: typeof cust.name === 'string' ? cust.name : '',
+            phone: typeof cust.phone === 'string' ? cust.phone : '',
+            address: typeof cust.address === 'string' ? cust.address : '',
+        },
+        notes,
+        paymentMethod: typeof rawTab.paymentMethod === 'string' ? rawTab.paymentMethod : '',
+        paymentRef: typeof rawTab.paymentRef === 'string' ? rawTab.paymentRef : '',
+        paymentLines: safeLines,
+        debtInfo: {
+            customerName: typeof rawDebt.customerName === 'string' ? rawDebt.customerName : '',
+            customerPhone: typeof rawDebt.customerPhone === 'string' ? rawDebt.customerPhone : '',
+            receivedBy: typeof rawDebt.receivedBy === 'string' ? rawDebt.receivedBy : '',
+            dueNote: typeof rawDebt.dueNote === 'string' ? rawDebt.dueNote : '',
+        },
+        discountPercent: Math.min(50, Math.max(0, Number(rawTab.discountPercent) || 0)),
+        tenderUsd: rawTab.tenderUsd !== undefined && rawTab.tenderUsd !== null ? String(rawTab.tenderUsd) : '',
+        tenderBs: rawTab.tenderBs !== undefined && rawTab.tenderBs !== null ? String(rawTab.tenderBs) : '',
+    };
 };
 
-const formatUSD = (v) =>
-    (Number.isFinite(v) ? v : 0).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const formatBs = (v) =>
-    `${Math.max(0, Math.round(v)).toLocaleString('es-VE')} Bs.`;
-
 function Cashier({ user }) {
-    const { loading, products, inventories, settings } = useData();
+    const {
+        loading,
+        products,
+        inventories,
+        settings,
+        usersMap,
+        debtors,
+        isOnline,
+        pendingSales,
+        reportConnectionIssue,
+    } = useData();
+
     useEffect(() => {
         document.body.classList.add('app-theme-active');
         document.documentElement.classList.add('app-theme-active');
@@ -50,67 +156,127 @@ function Cashier({ user }) {
     }, []);
 
     const [activeInventoryId, setActiveInventoryId] = useState(null);
-    // PESTAÑAS: 9 pestañas desplegadas por defecto (1..9)
-    const defaultCustomer = { name: '', phone: '', id: '', address: '', notes: '' };
-    const initialTabs = Array.from({ length: 9 }, (_, i) => ({
-        id: String(i + 1),
-        name: String(i + 1),
-        cart: [],
-        customer: { ...defaultCustomer },
-        paymentMethod: ''
-    }));
-    const [tabs, setTabs] = useState(() => initialTabs);
+    const [tabs, setTabs] = useState(() => createInitialTabs());
     const [activeTabId, setActiveTabId] = useState('1');
-    // Helper: carrito actual derivado de tabs
-    const cart = React.useMemo(() => {
-        const t = tabs.find(x => x.id === activeTabId);
-        return t ? t.cart : [];
-    }, [tabs, activeTabId]);
 
-    // Cleanup for any pending notice timeout to avoid setting state after unmount
-    React.useEffect(() => {
-        return () => {
-            try { if (showNotification._t) clearTimeout(showNotification._t); } catch (e) { }
-        };
-    }, []);
+    const activeTab = useMemo(
+        () => tabs.find((t) => t.id === activeTabId) || createEmptyTab(activeTabId),
+        [tabs, activeTabId]
+    );
+    const cart = activeTab.cart;
+    const activeCustomer = activeTab.customer;
+    const activePaymentMethod = activeTab.paymentMethod;
+    const activePaymentRef = activeTab.paymentRef;
+    const activePaymentLines = useMemo(
+        () => activeTab.paymentLines || [],
+        [activeTab.paymentLines]
+    );
+    const activeDebtInfo = activeTab.debtInfo || createEmptyDebtInfo();
+    const activeNotes = activeTab.notes;
+    const activeDiscountPercent = activeTab.discountPercent;
+    const activeTenderUsd = activeTab.tenderUsd;
+    const activeTenderBs = activeTab.tenderBs;
 
-    // Mapa de reservas en OTRAS pestañas: { docId: cantidadReservada }
-    const reservedMap = React.useMemo(() => {
-        const m = Object.create(null);
-        for (const t of tabs) {
-            if (t.id === activeTabId) continue;
-            for (const it of t.cart || []) {
-                if (!it?.docId) continue;
-                m[it.docId] = (m[it.docId] || 0) + (Number(it.quantity) || 0);
-            }
+    const currentUserDisplayName = useMemo(() => {
+        const u = user?.uid ? usersMap?.[user.uid] : null;
+        if (u?.username && String(u.username).trim()) return String(u.username).trim();
+        if (u?.name && String(u.name).trim()) return String(u.name).trim();
+        if (user?.displayName && String(user.displayName).trim()) return String(user.displayName).trim();
+        if (user?.email && String(user.email).includes('@')) return String(user.email).split('@')[0];
+        return '';
+    }, [user, usersMap]);
+
+    const existingDebtorNames = useMemo(() => {
+        const seen = new Map();
+        for (const d of debtors || []) {
+            const name = String(d?.customerName || '').trim();
+            if (!name) continue;
+            const key = name.toLowerCase();
+            if (!seen.has(key)) seen.set(key, { name, phone: d.customerPhone || '' });
         }
-        return m;
-    }, [tabs, activeTabId]);
-
-    const setCurrentTabCart = (newCartOrUpdater) => {
-        setTabs(prev => prev.map(t => t.id === activeTabId ? {
-            ...t,
-            cart: typeof newCartOrUpdater === 'function' ? newCartOrUpdater(t.cart) : newCartOrUpdater
-        } : t));
-    };
-
-    const updateCurrentTabCart = (updater) => setCurrentTabCart(prev => updater(prev));
+        return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    }, [debtors]);
 
     const [error, setError] = useState(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [showPreferences, setShowPreferences] = useState(false);
     const [showInventorySelectModal, setShowInventorySelectModal] = useState(false);
-    // Default prefs are OFF when not present in DB/localStorage
+    const [showCustomerFields, setShowCustomerFields] = useState(false);
+    const [showClearCartConfirm, setShowClearCartConfirm] = useState(false);
+
+    // Daily summary ("Ventas de hoy") modal state
+    const [showTodayModal, setShowTodayModal] = useState(false);
+    const [todayLoading, setTodayLoading] = useState(false);
+    const [todaySales, setTodaySales] = useState([]);
+    const [todayError, setTodayError] = useState('');
+
+    // Preferences
     const [prefUseSmartProductSearch, setPrefUseSmartProductSearch] = useState(false);
-    // NOTE: Pref stored under users/{uid}.prefs.noAutoCloseAfterAdd represents the
-    // "Do NOT auto-close after add" flag. Checkbox true => do NOT auto-close (modal stays open).
-    // For backward compatibility we also read older key `prefs.autoCloseAfterAdd`.
-    // Missing/undefined => OFF => modal WILL auto-close after add.
     const [prefDoNotAutoCloseAfterAdd, setPrefDoNotAutoCloseAfterAdd] = useState(false);
-    // Sync with user preferences
     const [prefPhotoPrompt, setPrefPhotoPrompt] = useState(true);
 
-    // load persisted pref on mount / when user changes
+    // Notification
+    const [notification, setNotification] = useState({ message: '', type: '' });
+    const noticeTimerRef = useRef(null);
+    const showNotification = useCallback((message, type = 'error', duration = 4500) => {
+        setNotification({ message, type });
+        if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = setTimeout(() => setNotification({ message: '', type: '' }), duration);
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+        };
+    }, []);
+
+    const [isProcessingSale, setIsProcessingSale] = useState(false);
+    const processingRef = useRef(false);
+    const [viewerOpen, setViewerOpen] = useState(false);
+    const [viewerSrc, setViewerSrc] = useState(null);
+
+    // Inline editing maps scoped by `${tabId}:${docId}` so edits never bleed across tabs
+    const [priceEditMap, setPriceEditMap] = useState({});
+    const [qtyEditMap, setQtyEditMap] = useState({});
+    const [customDiscountInput, setCustomDiscountInput] = useState('');
+
+    const appSettings = useMemo(() => ({
+        dolarBCV: Number(settings.dolarBCV) || 0,
+        dolarParalelo: Number(settings.dolarParalelo) || 0,
+    }), [settings.dolarBCV, settings.dolarParalelo]);
+
+    // Sync customDiscountInput when switching tabs
+    useEffect(() => {
+        setCustomDiscountInput(
+            activeDiscountPercent > 0 && !QUICK_DISCOUNTS.includes(activeDiscountPercent)
+                ? String(activeDiscountPercent)
+                : ''
+        );
+    }, [activeTabId, activeDiscountPercent]);
+
+    // Helpers to update a specific tab cleanly
+    const updateTabById = useCallback((tabId, updater) => {
+        setTabs((prev) =>
+            prev.map((t) => (t.id === tabId ? (typeof updater === 'function' ? updater(t) : { ...t, ...updater }) : t))
+        );
+    }, []);
+
+    const updateActiveTab = useCallback(
+        (updater) => updateTabById(activeTabId, updater),
+        [activeTabId, updateTabById]
+    );
+
+    const setCurrentTabCart = useCallback(
+        (newCartOrUpdater) => {
+            updateActiveTab((t) => ({
+                ...t,
+                cart: typeof newCartOrUpdater === 'function' ? newCartOrUpdater(t.cart) : newCartOrUpdater,
+            }));
+        },
+        [updateActiveTab]
+    );
+
+    // Load user preferences
     useEffect(() => {
         let mounted = true;
         const load = async () => {
@@ -121,23 +287,16 @@ function Cashier({ user }) {
                     const data = snap.exists() ? snap.data() : {};
                     const prefs = data.prefs || {};
                     setPrefUseSmartProductSearch(prefs.useSmartProductSearch === true);
-                    // Only enable when explicit true in prefs; missing/undefined => remain false
-                    // Prefer the new clearer key `noAutoCloseAfterAdd`. Fall back to old key if needed.
-                    if (prefs && prefs.noAutoCloseAfterAdd === true) setPrefDoNotAutoCloseAfterAdd(true);
-                    else if (prefs && prefs.autoCloseAfterAdd === true) setPrefDoNotAutoCloseAfterAdd(true);
-                    // Load photo prompt preference
-                    if (prefs && prefs.photoPrompt !== undefined) setPrefPhotoPrompt(prefs.photoPrompt);
+                    if (prefs.noAutoCloseAfterAdd === true) setPrefDoNotAutoCloseAfterAdd(true);
+                    else if (prefs.autoCloseAfterAdd === true) setPrefDoNotAutoCloseAfterAdd(true);
+                    if (prefs.photoPrompt !== undefined) setPrefPhotoPrompt(prefs.photoPrompt);
                 } else {
-                    const raw = localStorage.getItem('prefs:useSmartProductSearch');
-                    setPrefUseSmartProductSearch(raw === '1');
-                    // Prefer new localStorage key, fallback to old key for compatibility
+                    setPrefUseSmartProductSearch(localStorage.getItem('prefs:useSmartProductSearch') === '1');
                     const raw2 = localStorage.getItem('prefs:noAutoCloseAfterAdd');
                     if (raw2 !== null) setPrefDoNotAutoCloseAfterAdd(raw2 === '1');
-                    else {
-                        const rawOld = localStorage.getItem('prefs:autoCloseAfterAdd');
-                        if (rawOld !== null) setPrefDoNotAutoCloseAfterAdd(rawOld === '1');
+                    else if (localStorage.getItem('prefs:autoCloseAfterAdd') !== null) {
+                        setPrefDoNotAutoCloseAfterAdd(localStorage.getItem('prefs:autoCloseAfterAdd') === '1');
                     }
-                    // Load photo prompt from localStorage
                     const rawPhoto = localStorage.getItem('prefs:photoPrompt');
                     if (rawPhoto !== null) setPrefPhotoPrompt(rawPhoto === '1');
                 }
@@ -162,612 +321,85 @@ function Cashier({ user }) {
         }
     };
 
-    // Preferences are now loaded from user preferences only
+    // Pending sales stock reservations for active inventory
+    const pendingReservedMap = useMemo(
+        () => getPendingReservedMap(pendingSales, activeInventoryId),
+        [pendingSales, activeInventoryId]
+    );
 
-    const [notification, setNotification] = useState({ message: '', type: '' });
-    const [isProcessingSale, setIsProcessingSale] = useState(false);
-    const [viewerOpen, setViewerOpen] = useState(false);
-    const [viewerSrc, setViewerSrc] = useState(null);
-    // Sugerencias de cliente (autocompletar por cédula/nombre)
-    const [customerSuggestions, setCustomerSuggestions] = useState([]);
-    const custSearchTimerRef = useRef(null);
-    // Caché local de clientes (map cedula -> cliente)
-    const customersCacheRef = useRef(new Map());
-    const customersCacheLoadedRef = useRef(false);
-    const [customersList, setCustomersList] = useState([]);
-    const [customersFilter, setCustomersFilter] = useState('');
-    const [selectedCustomerCedula, setSelectedCustomerCedula] = useState(null);
-    const [filterSource, setFilterSource] = useState(null); // 'name'|'id'|'panel'|null
-    const [panelActiveIndex, setPanelActiveIndex] = useState(-1); // keyboard navigation index
-    const customersListContainerRef = useRef(null);
-    // UI state for customers panel
-    const [appSettings, setAppSettings] = useState({ dolarBCV: 0, dolarParalelo: 0 });
-    // helpers para datos por pestaña (cliente y método de pago)
-    const getActiveTab = () => tabs.find(t => t.id === activeTabId) || null;
-    const activeCustomer = getActiveTab()?.customer ?? defaultCustomer;
-    const activePaymentMethod = getActiveTab()?.paymentMethod ?? '';
-
-    const setActiveTabCustomer = (updater) => {
-        setTabs(prev => prev.map(t => t.id === activeTabId ? {
-            ...t,
-            customer: typeof updater === 'function' ? updater(t.customer ?? defaultCustomer) : updater
-        } : t));
-    };
-
-    const setActiveTabPaymentMethod = (valOrUpdater) => {
-        setTabs(prev => prev.map(t => t.id === activeTabId ? {
-            ...t,
-            paymentMethod: typeof valOrUpdater === 'function' ? valOrUpdater(t.paymentMethod ?? '') : valOrUpdater
-        } : t));
-    };
-
-    // Normalize cedula intelligently: keep leading letter prefix (e.g., V, E) and strip
-    // punctuation/spacing from the numeric part. Examples:
-    //  "26.396.806" -> "26396806"
-    //  "V-12.345.678" -> "V12345678"
-    const normalizeCedula = (s) => {
-        const raw = String(s || '').trim();
-        if (!raw) return '';
-        // extract leading letters (if any)
-        const prefixMatch = raw.match(/^\s*([A-Za-z]+)\s*[-:\/]?\s*/);
-        const prefix = prefixMatch ? prefixMatch[1].toUpperCase() : '';
-        // extract all digits
-        const digits = raw.replace(/[^0-9]/g, '');
-        if (prefix) return `${prefix}${digits}`;
-        return digits || raw.toUpperCase().replace(/\s+/g, '');
-    };
-
-    // Title-case a full name (preserve accents, handle extra spaces)
-    const titleCaseName = (v) => {
-        if (!v) return '';
-        return String(v).trim().replace(/\s+/g, ' ').split(' ').map(w => {
-            const lower = w.toLowerCase();
-            return lower.charAt(0).toUpperCase() + lower.slice(1);
-        }).join(' ');
-    };
-
-    const handleClear = () => {
-        setCustomersFilter('');
-    };  
-
-    // sanitize customer data we keep locally / show in panel
-    const sanitizeCustomer = (id, data) => {
-        const src = data || {};
-        const rawCed = String(src.cedula || src.id || id || '');
-        const ced = normalizeCedula(rawCed);
-        const name = titleCaseName(src.name || '');
-        return {
-            id: id || ced,
-            cedula: ced,
-            name: name,
-            phone: src.phone || '',
-            address: src.address || '',
-            name_lower: (name || '').toLowerCase()
-            // intentionally omit notes and any paymentMethod or other sensitive fields
-        };
-    };
-
-    // Upsert a sanitized customer into local cache + localStorage and update visible list
-    const upsertCustomerToLocalCache = (cust) => {
-        try {
-            if (!cust) return;
-            const ced = normalizeCedula(cust.cedula || cust.id || cust.id || '');
-            if (!ced) return;
-            const obj = sanitizeCustomer(ced, { ...cust, cedula: ced });
-            const m = customersCacheRef.current || new Map();
-            m.set(ced, obj);
-            customersCacheRef.current = m;
-            customersCacheLoadedRef.current = true;
-            const arrVals = Array.from(m.values()).map(v => ({ ...v }));
-            try { localStorage.setItem('customers:cache_v1', JSON.stringify(arrVals)); } catch (e) { }
-            // update visible list (keep sorted by name)
-            setCustomersList(Array.from(m.values()).sort((a, b) => (a.name || '').localeCompare(b.name || '')).slice(0, 1000));
-        } catch (e) {
-            console.debug('upsertCustomerToLocalCache error', e);
-        }
-    };
-
-    // Temporary: import customers from history (reads history/main/sells and upserts any customer that has BOTH cedula and name)
-    const [importingHistory, setImportingHistory] = useState(false);
-    const importCustomersFromHistory = async () => {
-        if (importingHistory) return;
-        setImportingHistory(true);
-        try {
-            const collRef = collection(db, 'history', 'main', 'sells');
-            const snaps = await getDocs(collRef);
-            const m = customersCacheRef.current || new Map();
-            let added = 0, updated = 0, skipped = 0;
-            const toWrite = new Map();
-            for (const d of snaps.docs) {
-                try {
-                    const sale = d.data();
-                    const c = sale?.customer;
-                    // require both cedula and name (other fields optional)
-                    if (!c) { skipped++; continue; }
-                    const rawCed = String(c.id || c.cedula || '').trim();
-                    const ced = normalizeCedula(rawCed);
-                    if (!ced) { skipped++; continue; }
-                    const rawName = String(c.name || '').trim();
-                    if (!rawName) { skipped++; continue; }
-                    const name = titleCaseName(rawName);
-                    const phone = c.phone || '';
-                    const address = c.address || '';
-                    const existing = m.get(ced);
-                    const payload = { name, phone, address, cedula: ced, name_lower: (name || '').toLowerCase() };
-                    if (existing) {
-                        if (existing.name === name && existing.phone === phone && existing.address === address) {
-                            skipped++;
-                            continue;
-                        } else {
-                            toWrite.set(ced, payload);
-                            updated++;
-                        }
-                    } else {
-                        toWrite.set(ced, payload);
-                        added++;
-                    }
-                } catch (e) {
-                    skipped++;
-                }
-            }
-
-            // batch write to Firestore in chunks
-            try {
-                const entries = Array.from(toWrite.entries());
-                const chunkSize = 450; // safe below 500
-                for (let i = 0; i < entries.length; i += chunkSize) {
-                    const chunk = entries.slice(i, i + chunkSize);
-                    const batch = writeBatch(db);
-                    for (const [ced, payload] of chunk) {
-                        const r = doc(db, 'customers', ced);
-                        batch.set(r, payload, { merge: true });
-                    }
-                    await batch.commit();
-                }
-            } catch (e) {
-                console.error('Error escribiendo clientes en Firestore:', e);
-                showNotification('No se pudo guardar algunos clientes en Firestore. Revisa la consola.', 'error');
-            }
-
-            // update local cache and UI
-            for (const [ced, payload] of toWrite.entries()) {
-                m.set(ced, { id: ced, cedula: ced, name: payload.name, phone: payload.phone, address: payload.address, name_lower: payload.name_lower });
-            }
-            customersCacheRef.current = m;
-            try { localStorage.setItem('customers:cache_v1', JSON.stringify(Array.from(m.values()))); } catch (e) { }
-            setCustomersList(Array.from(m.values()).sort((a, b) => (a.name || '').localeCompare(b.name || '')).slice(0, 1000));
-            showNotification(`Importación completada: ${added} nuevos, ${updated} actualizados, ${skipped} omitidos.`, 'success', 6000);
-        } catch (err) {
-            console.error('Error importando clientes desde historial:', err);
-            showNotification('No se pudo importar clientes desde historial. Revisa la consola.', 'error');
-        } finally {
-            setImportingHistory(false);
-        }
-    };
-
-    // Buscar clientes cuando cambia la cédula o el nombre (debounce)
-    useEffect(() => {
-        // Only attach real-time listener when we have an authenticated user (rules require it).
-        // Restore cache from localStorage for instant results regardless.
-        try {
-            const raw = localStorage.getItem('customers:cache_v1');
-            if (raw) {
-                const arr = JSON.parse(raw);
-                if (Array.isArray(arr)) {
-                    const m = new Map();
-                    for (const c of arr) {
-                        const ced = String(c.cedula || c.id || c.document || '').toUpperCase();
-                        const obj = sanitizeCustomer(c.id || ced, c);
-                        m.set(ced, obj);
-                    }
-                    customersCacheRef.current = m;
-                    customersCacheLoadedRef.current = true;
-                    // populate list state
-                    setCustomersList(Array.from(m.values()).sort((a, b) => (a.name || '').localeCompare(b.name || '')).slice(0, 1000));
-                }
-            }
-        } catch (e) {
-            customersCacheLoadedRef.current = false;
-        }
-
-        if (!user?.uid) {
-            // do not attempt real-time listener if not signed in (avoids permission errors)
-            return;
-        }
-
-        let warnedSnapshotError = false;
-        const coll = collection(db, 'customers');
-        const unsub = onSnapshot(coll, (snap) => {
-            try {
-                const m = customersCacheRef.current || new Map();
-                for (const d of snap.docChanges()) {
-                    const id = d.doc.id;
-                    const data = d.doc.data();
-                    if (d.type === 'removed') {
-                        m.delete(id);
-                    } else {
-                        const ced = String(data.cedula || data.id || id || '').toUpperCase();
-                        const obj = sanitizeCustomer(id, data);
-                        m.set(ced, obj);
-                    }
-                }
-                customersCacheRef.current = m;
-                customersCacheLoadedRef.current = true;
-                const arrVals = Array.from(m.values()).map(v => ({ ...v }));
-                try { localStorage.setItem('customers:cache_v1', JSON.stringify(arrVals)); } catch (e) { }
-                // update visible list
-                setCustomersList(Array.from(m.values()).sort((a, b) => (a.name || '').localeCompare(b.name || '')).slice(0, 1000));
-            } catch (e) {
-                if (!warnedSnapshotError) {
-                    console.debug('customers onSnapshot error', e);
-                    warnedSnapshotError = true;
-                }
-            }
-        }, (err) => {
-            // Likely permission denied; log once and proceed without real-time sync
-            if (!warnedSnapshotError) {
-                console.debug('customers onSnapshot failed (probably insufficient permissions)', err?.message || err);
-                warnedSnapshotError = true;
-            }
-        });
-
-        return () => unsub();
-    }, [user?.uid]);
-
-    // Clear selection highlight if user edits the cedula and it no longer matches
-    useEffect(() => {
-        if (!selectedCustomerCedula) return;
-        const activeCed = normalizeCedula(activeCustomer.id || '');
-        if (activeCed !== selectedCustomerCedula) {
-            setSelectedCustomerCedula(null);
-        }
-    }, [activeCustomer.id, selectedCustomerCedula]);
-
-    // Compute filtered customers according to rules described by user
-    const filteredCustomers = useMemo(() => {
-        const qPanel = (customersFilter || '').trim().toLowerCase();
-        const nameInput = (activeCustomer.name || '').trim().toLowerCase();
-        const idInput = (activeCustomer.id || '').trim().toLowerCase();
-
-        const all = customersList || [];
-
-        // helper to match name or cedula
-        const match = (c, q) => {
-            if (!q) return true;
-            const name = (c.name || '').toLowerCase();
-            const ced = (c.cedula || c.id || '').toLowerCase();
-            return name.includes(q) || ced.includes(q);
-        };
-
-        // Follow last-edited input (filterSource):
-        // - if panel was last edited -> filter only by panel input
-        // - if name or id was last edited -> filter by the combination of name and id inputs
-        // - fallback: if no explicit source, prefer name/id if present, else panel
-        const src = filterSource || (nameInput || idInput ? 'nameid' : (qPanel ? 'panel' : null));
-
-        if (src === 'panel') {
-            if (!qPanel) return all.slice(0, 1000);
-            try {
-                const res = smartSearch(all, qPanel, { keys: ['name', 'cedula'], nameKey: 'name', maxResults: 1000 });
-                return res.map(r => r.item);
-            } catch (e) {
-                return all.filter(c => match(c, qPanel)).slice(0, 1000);
+    // Combined reservations for ProductSearchModal: other tabs + unsynced queue sales
+    const reservedMap = useMemo(() => {
+        const m = Object.create(null);
+        for (const t of tabs) {
+            if (t.id === activeTabId) continue;
+            for (const it of t.cart || []) {
+                const pid = it?.docId || it?.id;
+                const qty = Number(it?.quantity) || 0;
+                if (!pid || qty <= 0) continue;
+                m[pid] = (m[pid] || 0) + qty;
             }
         }
-
-        // name/id combined mode
-        if (src === 'name' || src === 'id' || src === 'nameid' || src === null) {
-            // if neither name nor id provided, show all (or panel if explicit qPanel exists and no name/id)
-            if (!nameInput && !idInput) {
-                if (qPanel) return all.filter(c => match(c, qPanel)).slice(0, 1000);
-                return all.slice(0, 1000);
-            }
-            // Combine name and id into one fuzzy query when both present
-            try {
-                const queryParts = [];
-                if (nameInput) queryParts.push(nameInput);
-                if (idInput) queryParts.push(idInput);
-                const combinedQ = queryParts.join(' ');
-                if (combinedQ) {
-                    const res = smartSearch(all, combinedQ, { keys: ['name', 'cedula'], nameKey: 'name', maxResults: 1000 });
-                    return res.map(r => r.item);
-                }
-                return all.slice(0, 1000);
-            } catch (e) {
-                return all.filter(c => {
-                    const nameMatch = nameInput ? (c.name || '').toLowerCase().includes(nameInput) : true;
-                    const idMatch = idInput ? (c.cedula || c.id || '').toLowerCase().includes(idInput) : true;
-                    return nameMatch && idMatch;
-                }).slice(0, 1000);
-            }
+        for (const [pid, qty] of Object.entries(pendingReservedMap)) {
+            if (qty > 0) m[pid] = (m[pid] || 0) + qty;
         }
+        return m;
+    }, [tabs, activeTabId, pendingReservedMap]);
 
-        return all.slice(0, 1000);
-    }, [customersList, customersFilter, activeCustomer.name, activeCustomer.id, filterSource]);
+    // --- Cache load & persist with F5 race protection ---
+    const userInteractedRef = useRef(false);
+    const quickLoadedRef = useRef(false);
+    const loadedFromCacheRef = useRef(false);
+    const notifiedLoadedRef = useRef(false);
 
-    // Keep panelActiveIndex within bounds when filteredCustomers changes
-    useEffect(() => {
-        if (!filteredCustomers || filteredCustomers.length === 0) {
-            setPanelActiveIndex(-1);
-            return;
-        }
-        if (panelActiveIndex >= filteredCustomers.length) {
-            setPanelActiveIndex(filteredCustomers.length - 1);
-        }
-    }, [filteredCustomers]);
-
-    // When the active index changes, focus the corresponding item and scroll into view
-    useEffect(() => {
-        try {
-            if (panelActiveIndex < 0) return;
-            const container = customersListContainerRef.current;
-            if (!container) return;
-            const el = container.querySelector(`[data-index="${panelActiveIndex}"]`);
-            if (el && typeof el.focus === 'function') {
-                el.focus({ preventScroll: false });
-                el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            }
-        } catch (e) {
-            // ignore
-        }
-    }, [panelActiveIndex]);
-
-    const handleCustomersListKeyDown = (e) => {
-        if (!filteredCustomers || filteredCustomers.length === 0) return;
-        const max = filteredCustomers.length - 1;
-        if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setPanelActiveIndex(i => (i < 0 || i >= max) ? 0 : i + 1);
-        } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setPanelActiveIndex(i => (i <= 0) ? max : i - 1);
-        } else if (e.key === 'Home') {
-            e.preventDefault();
-            setPanelActiveIndex(0);
-        } else if (e.key === 'End') {
-            e.preventDefault();
-            setPanelActiveIndex(max);
-        } else if (e.key === 'Enter') {
-            e.preventDefault();
-            if (panelActiveIndex >= 0 && panelActiveIndex <= max) {
-                const c = filteredCustomers[panelActiveIndex];
-                if (c) {
-                    const ced = String(c.cedula || c.id || '').toUpperCase();
-                    setFilterSource('panel');
-                    setSelectedCustomerCedula(ced);
-                    selectCustomerSuggestion(c);
-                }
-            }
-        } else if (e.key === 'Escape') {
-            e.preventDefault();
-            setPanelActiveIndex(-1);
-            setSelectedCustomerCedula(null);
-            setFilterSource(null);
-        }
-    };
-
-    // Buscar clientes cuando cambia la cédula o el nombre (debounce) - ahora consulta caché primero
-    useEffect(() => {
-        if (custSearchTimerRef.current) { clearTimeout(custSearchTimerRef.current); custSearchTimerRef.current = null; }
-
-        const ced = String(activeCustomer?.id || '').trim();
-        const name = String(activeCustomer?.name || '').trim();
-
-        if (!ced && !name) { setCustomerSuggestions([]); return; }
-
-        custSearchTimerRef.current = setTimeout(async () => {
-            try {
-                const suggestions = [];
-                const cacheMap = customersCacheRef.current || new Map();
-
-                // 1) buscar en caché por cédula exacta
-                if (ced) {
-                    const normalized = normalizeCedula(ced);
-                    const fromCache = cacheMap.get(normalized);
-                    if (fromCache) {
-                        setCustomerSuggestions([fromCache]);
-                        return;
-                    }
-                }
-
-                // 2) buscar en caché por nombre/cedula usando smartSearch (fuzzy tolerant)
-                if ((name && name.length >= 1) && cacheMap.size > 0) {
-                    try {
-                        const arr = Array.from(cacheMap.values());
-                        const results = smartSearch(arr, name, { keys: ['name', 'cedula'], nameKey: 'name', maxResults: 10 });
-                        if (results && results.length) {
-                            setCustomerSuggestions(results.map(r => r.item));
-                            return;
-                        }
-                    } catch (e) {
-                        // fallback to prefix if something goes wrong
-                    }
-                }
-
-                // Si no hay resultados en caché, caer al fetch remoto (comportamiento previo)
-                // 1) búsqueda por cédula exacta si hay cédula
-                if (ced) {
-                    const normalized = normalizeCedula(ced);
-                    try {
-                        const snap = await getDoc(doc(db, 'customers', normalized));
-                        if (snap.exists()) suggestions.push(sanitizeCustomer(snap.id, snap.data()));
-                    } catch (e) { }
-                }
-
-                // 2) búsqueda por nombre (prefijo) si nombre >= 2 chars
-                if (name && name.length >= 2) {
-                    const qLower = name.toLowerCase();
-                    try {
-                        const coll = collection(db, 'customers');
-                        const q = query(coll, where('name_lower', '>=', qLower), where('name_lower', '<=', qLower + '\\uf8ff'), limit(10));
-                        const snaps = await getDocs(q);
-                        for (const s of snaps.docs) {
-                            if (!suggestions.find(x => x.id === s.id)) suggestions.push(sanitizeCustomer(s.id, s.data()));
-                        }
-                    } catch (e) { }
-                }
-
-                setCustomerSuggestions(suggestions.slice(0, 10));
-            } catch (err) {
-                console.warn('Error buscando clientes:', err);
-                setCustomerSuggestions([]);
-            }
-        }, 300);
-
-        return () => { if (custSearchTimerRef.current) clearTimeout(custSearchTimerRef.current); };
-    }, [activeCustomer?.id, activeCustomer?.name]);
-
-    const selectCustomerSuggestion = (cust) => {
-        // carga los datos atados a la cedula en la pestaña activa
-        // IMPORTANT: do not load or save 'notes' or payment methods into customer records or form
-        setActiveTabCustomer(prev => ({
-            ...prev,
-            name: titleCaseName(cust.name || ''),
-            phone: cust.phone || '',
-            id: normalizeCedula(cust.cedula || cust.id || cust.document || cust.dni || ''),
-            address: cust.address || ''
-            // keep prev.notes untouched (do not load cust.notes)
-        }));
-        // limpiar sugerencias
-        setCustomerSuggestions([]);
-    };
-
-    // no autocomplete dropdown; panel-based selection only
-
-    const userInteractedRef = useRef(false); // NUEVO: evita sobreescritura tras interacción del usuario
-
-    // Enhanced persistent notification + retry manager (copied from Buys)
-    const retryRef = useRef({ timer: null, running: false, resolve: null, reject: null });
-    const lastOperationRef = useRef(null);
-
-    const clearRetry = () => {
-        try { if (retryRef.current.timer) clearInterval(retryRef.current.timer); } catch (e) { }
-        retryRef.current = { timer: null, running: false, resolve: null, reject: null };
-    };
-
-    const showErrorWithRetry = (errMsg, operationFn, autoSeconds = 30) => {
-        if (retryRef.current.running) return;
-        let seconds = autoSeconds;
-        retryRef.current.running = true;
-        lastOperationRef.current = operationFn;
-
-        const attempt = async () => {
-            try {
-                const fn = lastOperationRef.current || operationFn;
-                const res = await fn();
-                clearRetry();
-                setNotification({ message: 'Operación completada correctamente.', type: 'success' });
-                return res;
-            } catch (err) {
-                console.error('Retry operation failed:', err);
-                setNotification({ message: `${errMsg}. Reintentando...`, type: 'error', retryCountdown: seconds, persistent: true });
-                retryRef.current.attempt = attempt;
-                retryRef.current.lastErrMsg = errMsg;
-                try { if (retryRef.current.timer) clearInterval(retryRef.current.timer); } catch (e) { }
-                retryRef.current.timer = setInterval(async () => {
-                    seconds -= 1;
-                    setNotification(prev => prev ? { ...prev, retryCountdown: seconds } : prev);
-                    if (seconds <= 0) {
-                        try { clearInterval(retryRef.current.timer); } catch (e) { }
-                        seconds = autoSeconds;
-                        try { await attempt(); } catch (e) { /* will reenter catch and restart timer */ }
-                    }
-                }, 1000);
-                throw err;
-            }
-        };
-
-        retryRef.current.attempt = attempt;
-        retryRef.current.lastErrMsg = errMsg;
-        return attempt();
-    };
-
-    const handleManualRetry = async () => {
-        if (!retryRef.current || typeof retryRef.current.attempt !== 'function') {
-            showNotification('No hay un reintento disponible.', 'error');
-            return;
-        }
-        // Show immediate feedback and start the attempt
-        setNotification({ message: `${retryRef.current.lastErrMsg || 'Error al procesar la venta'}. Reintentando...`, type: 'error' });
-        setIsProcessingSale(true);
-        try {
-            await retryRef.current.attempt();
-        } catch (e) {
-            // attempt will schedule countdown and persistent notification
-        } finally {
-            setIsProcessingSale(false);
-        }
-    };
-
-    // Estado temporal para editar el USD ajustado en el input sin formateos forzados
-    const [priceEditMap, setPriceEditMap] = useState({});
-
-    const commitPriceEdit = (docId) => {
-        const raw = priceEditMap[docId];
-        if (raw === undefined) return;
-        // Llama al handler que ya actualiza el carrito
-        handleAdjustedUsdChange(docId, raw);
-        // limpiar estado temporal
-        setPriceEditMap(prev => {
-            const next = { ...prev };
-            delete next[docId];
-            return next;
-        });
-    };
-
-    // --- NUEVO: caché local + reconciliación con stock al cargar ---
-    // Devuelve prioridad de claves a probar (primero user, luego anon)
-    const makeCacheKeys = () => {
+    const makeCacheKeys = useCallback(() => {
         const keys = [];
         if (user?.uid) keys.push(`cashier:state:${user.uid}`);
         keys.push('cashier:state:anon');
         return keys;
-    };
-    const loadedFromCacheRef = useRef(false);
+    }, [user?.uid]);
 
-    const reconcileTabsWithStock = (tabsToRecon, invId) => {
-        const inv = inventories.find(i => i.id === invId) || inventories[0];
+    const reconcileTabsWithStock = useCallback((tabsToRecon, invId, focusTabId) => {
+        const inv = inventories.find((i) => i.id === invId) || inventories[0];
         if (!inv) return { tabs: tabsToRecon, adjustments: [] };
 
-        // clone tabs
-        const clone = tabsToRecon.map(t => ({ ...t, cart: (t.cart || []).map(i => ({ ...i })) }));
-        const activeIdx = clone.findIndex(t => t.id === activeTabId) !== -1 ? clone.findIndex(t => t.id === activeTabId) : 0;
-        const activeTab = clone[activeIdx];
+        const pendingMap = getPendingReservedMap(pendingSales, inv.id);
+        const clone = tabsToRecon.map((t) => ({ ...t, cart: (t.cart || []).map((i) => ({ ...i })) }));
+        const activeIdx = clone.findIndex((t) => t.id === focusTabId);
+        const active = clone[activeIdx !== -1 ? activeIdx : 0];
 
-        // collect product ids present in any tab
         const allPids = new Set();
-        for (const t of clone) for (const it of t.cart || []) if (it?.docId) allPids.add(it.docId);
+        for (const t of clone) {
+            for (const it of t.cart || []) {
+                if (it?.docId) allPids.add(it.docId);
+            }
+        }
 
         const adjustments = [];
 
         for (const pid of allPids) {
-            const totalStock = Number(inv.products?.[pid]?.quantity) || 0;
-            const desiredActive = Number((activeTab.cart.find(i => i.docId === pid) || { quantity: 0 }).quantity) || 0;
+            const rawStock = Number(inv.products?.[pid]?.quantity) || 0;
+            const totalStock = Math.max(0, rawStock - (Number(pendingMap[pid]) || 0));
+            const activeItem = active.cart.find((i) => i.docId === pid);
+            const desiredActive = Number(activeItem?.quantity) || 0;
 
-            // If active desires more than totalStock, cap active and zero others
             if (desiredActive >= totalStock) {
                 const newActiveQty = Math.min(desiredActive, totalStock);
-                if (newActiveQty !== desiredActive) {
-                    const item = activeTab.cart.find(i => i.docId === pid);
-                    if (item) {
-                        adjustments.push(`${item.name || pid} (pestaña ${activeTab.id}): ${desiredActive}→${newActiveQty}`);
-                        item.quantity = newActiveQty;
-                    }
+                if (activeItem && newActiveQty !== desiredActive) {
+                    adjustments.push(`${activeItem.name || pid} (pestaña ${active.id}): ${desiredActive}→${newActiveQty}`);
+                    activeItem.quantity = newActiveQty;
                 }
-                // zero others
                 for (const t of clone) {
-                    if (t.id === activeTab.id) continue;
-                    const it = t.cart.find(i => i.docId === pid);
+                    if (t.id === active.id) continue;
+                    const it = t.cart.find((i) => i.docId === pid);
                     if (it && Number(it.quantity) > 0) {
                         adjustments.push(`${it.name || pid} (pestaña ${t.id}): ${it.quantity}→0`);
                         it.quantity = 0;
                     }
                 }
             } else {
-                // keep active desired, distribute remaining to other tabs in ascending order
                 let remaining = totalStock - desiredActive;
-                for (const t of clone.filter(t => t.id !== activeTab.id).sort((a, b) => Number(a.id) - Number(b.id))) {
-                    const it = t.cart.find(i => i.docId === pid);
+                for (const t of clone.filter((x) => x.id !== active.id).sort((a, b) => Number(a.id) - Number(b.id))) {
+                    const it = t.cart.find((i) => i.docId === pid);
                     if (!it) continue;
                     const old = Number(it.quantity) || 0;
                     const allowed = Math.min(old, remaining);
@@ -780,226 +412,208 @@ function Cashier({ user }) {
             }
         }
 
+        // Remove any 0-quantity items so they never linger or get sold
+        for (const t of clone) {
+            t.cart = t.cart.filter((i) => Number(i.quantity) > 0);
+        }
+
         return { tabs: clone, adjustments };
-    };
+    }, [inventories, pendingSales]);
 
-    // --- Versión mejorada de carga de cache en dos fases ---
-    // 1) carga rápida al montar para restaurar inmediatamente tras F5 (no depende de inventories)
-    // 2) cuando inventories esté disponible, hacer reconciliación inteligente con stock y aplicar ajustes
-    const quickLoadedRef = useRef(false);
-    const notifiedLoadedRef = useRef(false);
-
+    // Phase 1: quick load on mount before inventories finish loading
     useEffect(() => {
         if (quickLoadedRef.current) return;
         try {
-            // intentamos leer anon y user (si existe); priorizamos user si está presente
-            const keys = [];
-            if (user?.uid) keys.push(`cashier:state:${user.uid}`);
-            keys.push('cashier:state:anon');
-
+            const keys = makeCacheKeys();
             let raw = null;
             for (const k of keys) {
                 const r = localStorage.getItem(k);
                 if (r) { raw = r; break; }
             }
-            if (!raw) { quickLoadedRef.current = true; return; }
+            if (!raw) {
+                quickLoadedRef.current = true;
+                return;
+            }
             const parsed = JSON.parse(raw);
-            const quickCount = Array.isArray(parsed.tabs) ? parsed.tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
-            if (!parsed || !Array.isArray(parsed.tabs)) { quickLoadedRef.current = true; return; }
-
-            // Normalizar/llenar tabs faltantes (asegura 9 pestañas con ids 1..9)
-            const cachedTabs = Array.from({ length: 9 }, (_, i) => {
-                const found = parsed.tabs.find(t => t.id === String(i + 1));
-                if (found) {
-                    // sanitize: do NOT restore customer.notes or paymentMethod from persisted state
-                    const cust = found.customer || { name: '', phone: '', id: '', address: '' };
-                    const sanitizedCust = { name: cust.name || '', phone: cust.phone || '', id: cust.id || '', address: cust.address || '' };
-                    return { id: String(i + 1), name: String(i + 1), cart: (found.cart || []).map(it => ({ ...it })), customer: sanitizedCust, paymentMethod: '' };
-                }
-                return { id: String(i + 1), name: String(i + 1), cart: [], customer: { name: '', phone: '', id: '', address: '' }, paymentMethod: '' };
-            });
-
-            // Aplicar inmediatamente los tabs recuperados para que la UI muestre la sesión restaurada
-            setTabs(cachedTabs);
-
-            // Mostrar notificación genérica si se restauraron items
-            if (!notifiedLoadedRef.current && quickCount > 0) {
-                showNotification('Se cargaron los datos de la sesión anterior.', 'info', 5000);
-                notifiedLoadedRef.current = true;
+            if (!parsed || !Array.isArray(parsed.tabs)) {
+                quickLoadedRef.current = true;
+                return;
             }
 
-            // Restaurar activeTabId (si viene en payload)
+            const restored = Array.from({ length: 9 }, (_, i) => {
+                const found = parsed.tabs.find((t) => String(t.id) === String(i + 1));
+                return normalizeTab(found, i + 1);
+            });
+            const quickCount = restored.reduce(
+                (sum, t) => sum + t.cart.reduce((s, it) => s + (Number(it.quantity) || 0), 0),
+                0
+            );
+
+            setTabs(restored);
             if (parsed.activeTabId && typeof parsed.activeTabId === 'string') {
                 setActiveTabId(parsed.activeTabId);
             }
-            // Restaurar activeInventoryId si existe (no validamos aún contra inventories)
             if (parsed.activeInventoryId && typeof parsed.activeInventoryId === 'string') {
                 setActiveInventoryId(parsed.activeInventoryId);
             }
+            if (!notifiedLoadedRef.current && quickCount > 0) {
+                showNotification('Se restauraron las ventas abiertas de la sesión anterior.', 'info', 4000);
+                notifiedLoadedRef.current = true;
+            }
         } catch (err) {
-            console.warn('Error al cargar cache (rápido) de cashier:', err);
+            console.warn('Error al cargar caché rápido de cashier:', err);
         } finally {
             quickLoadedRef.current = true;
         }
-    }, []); // ejecutar sólo al montar
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
-    // segunda fase: cuando inventories o user estén disponibles, reconciliar con stock y aplicar ajustes definitivos
+    // Phase 2: reconcile with live stock once inventories load
     useEffect(() => {
         if (loadedFromCacheRef.current) return;
         if (!inventories.length) return;
-        const keys = makeCacheKeys();
         try {
+            const keys = makeCacheKeys();
             let raw = null;
-            let usedKey = null;
             for (const k of keys) {
                 const r = localStorage.getItem(k);
-                if (r) { raw = r; usedKey = k; break; }
+                if (r) { raw = r; break; }
             }
-            if (!raw) { loadedFromCacheRef.current = true; return; }
+            if (!raw) {
+                loadedFromCacheRef.current = true;
+                return;
+            }
             const parsed = JSON.parse(raw);
-            const finalCount = Array.isArray(parsed.tabs) ? parsed.tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
-            if (!parsed || !Array.isArray(parsed.tabs)) { loadedFromCacheRef.current = true; return; }
+            if (!parsed || !Array.isArray(parsed.tabs)) {
+                loadedFromCacheRef.current = true;
+                return;
+            }
 
-            // Normalizar/llenar tabs faltantes (asegura 9 pestañas con ids 1..9)
-            const cachedTabs = Array.from({ length: 9 }, (_, i) => {
-                const found = parsed.tabs.find(t => t.id === String(i + 1));
-                if (found) {
-                    const cust = found.customer || { name: '', phone: '', id: '', address: '' };
-                    const sanitizedCust = { name: cust.name || '', phone: cust.phone || '', id: cust.id || '', address: cust.address || '' };
-                    return { id: String(i + 1), name: String(i + 1), cart: (found.cart || []).map(it => ({ ...it })), customer: sanitizedCust, paymentMethod: '' };
-                }
-                return { id: String(i + 1), name: String(i + 1), cart: [], customer: { name: '', phone: '', id: '', address: '' }, paymentMethod: '' };
+            const restored = Array.from({ length: 9 }, (_, i) => {
+                const found = parsed.tabs.find((t) => String(t.id) === String(i + 1));
+                return normalizeTab(found, i + 1);
             });
 
-            // Restablecer activeInventoryId y activeTabId si son válidos
-            if (parsed.activeInventoryId && inventories.some(i => i.id === parsed.activeInventoryId)) {
-                setActiveInventoryId(parsed.activeInventoryId);
-            }
+            const invIdToUse = parsed.activeInventoryId && inventories.some((i) => i.id === parsed.activeInventoryId)
+                ? parsed.activeInventoryId
+                : (inventories[0]?.id || null);
+
+            if (invIdToUse) setActiveInventoryId(invIdToUse);
+            const tabIdToUse = parsed.activeTabId && typeof parsed.activeTabId === 'string' ? parsed.activeTabId : activeTabId;
             if (parsed.activeTabId && typeof parsed.activeTabId === 'string') {
                 setActiveTabId(parsed.activeTabId);
             }
 
-            // Reconciliar cantidades con stock actual
-            const invIdToUse = parsed.activeInventoryId && inventories.some(i => i.id === parsed.activeInventoryId) ? parsed.activeInventoryId : (inventories[0]?.id || null);
-            const { tabs: adjustedTabs, adjustments } = reconcileTabsWithStock(cachedTabs, invIdToUse);
+            const { tabs: adjustedTabs, adjustments } = reconcileTabsWithStock(restored, invIdToUse, tabIdToUse);
             setTabs(adjustedTabs);
-            // If not yet notified in quick-load, notify now when there are items
-            if (!notifiedLoadedRef.current && finalCount > 0) {
-                showNotification('Se cargaron los datos de la sesión anterior.', 'info', 5000);
-                notifiedLoadedRef.current = true;
+            if (adjustments.length > 0) {
+                showNotification(`Stock ajustado al restaurar: ${adjustments.slice(0, 4).join(', ')}`, 'info', 5500);
             }
         } catch (err) {
-            console.warn('Error al cargar cache de cashier (reconciliación):', err);
+            console.warn('Error al reconciliar caché de cashier:', err);
         } finally {
             loadedFromCacheRef.current = true;
         }
-    }, [inventories, user?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [inventories, makeCacheKeys, reconcileTabsWithStock, activeTabId, showNotification]);
 
-    // Persistir cache cuando cambien tabs / inventario activo / pestaña activa
+    // Persist tabs safely — NEVER overwrite localStorage before initial load finishes
+    const persistReadyRef = useRef(false);
     useEffect(() => {
+        if (!persistReadyRef.current) {
+            // Skip first render commit so empty initialTabs never clobbers stored cache
+            persistReadyRef.current = true;
+            return;
+        }
+        if (!quickLoadedRef.current) return;
         try {
-            // sanitize tabs: remove customer.notes and paymentMethod before persisting
-            const sanitizedTabs = tabs.map(t => ({
-                id: t.id,
-                name: t.name,
-                cart: (t.cart || []).map(it => ({ ...it })),
-                customer: { name: t.customer?.name || '', phone: t.customer?.phone || '', id: t.customer?.id || '', address: t.customer?.address || '' },
-                paymentMethod: ''
-            }));
-
             const payload = {
-                tabs: sanitizedTabs,
+                tabs,
                 activeInventoryId,
                 activeTabId,
-                savedAt: Date.now()
+                savedAt: Date.now(),
             };
-            // Guardar preferente en clave de user (si existe) y siempre actualizar la clave anon como fallback
+            const serialized = JSON.stringify(payload);
             if (user?.uid) {
-                localStorage.setItem(`cashier:state:${user.uid}`, JSON.stringify(payload));
+                localStorage.setItem(`cashier:state:${user.uid}`, serialized);
             }
-            // Mantener copia anon para recuperaciones rápidas (F5 sin auth resuelta)
-            localStorage.setItem('cashier:state:anon', JSON.stringify(payload));
+            localStorage.setItem('cashier:state:anon', serialized);
         } catch (err) {
-            console.warn('No se pudo guardar cache de cashier:', err);
+            console.warn('No se pudo guardar caché de cashier:', err);
         }
     }, [tabs, activeInventoryId, activeTabId, user?.uid]);
 
-    // Mantener settings locales (para no romper dependencias de cálculo)
-    React.useEffect(() => {
-        setAppSettings({
-            dolarBCV: Number(settings.dolarBCV) || 0,
-            dolarParalelo: Number(settings.dolarParalelo) || 0
-        });
-    }, [settings]);
-
+    // Inventory selection fallback
     useEffect(() => {
         if (!inventories.length) return;
-
-        // No sobreescribir si el usuario ya cambió manualmente
         if (userInteractedRef.current) return;
 
         const lsKey = user?.uid ? `activeInventory:${user.uid}` : null;
-
         let candidate = null;
 
-        // Prioridad 1: localStorage (selección local guardada)
         if (lsKey) {
             const lsVal = localStorage.getItem(lsKey);
-            if (lsVal && inventories.some(i => i.id === lsVal)) {
+            if (lsVal && inventories.some((i) => i.id === lsVal)) {
                 candidate = lsVal;
             }
         }
-
-        // Prioridad 2: valor actual (si es válido)
-        if (!candidate && activeInventoryId && inventories.some(i => i.id === activeInventoryId)) {
+        if (!candidate && activeInventoryId && inventories.some((i) => i.id === activeInventoryId)) {
             candidate = activeInventoryId;
         }
-
-        // Prioridad 3: primer inventario disponible (default)
         if (!candidate) {
             candidate = inventories[0].id;
         }
 
-        // Si no hay selección guardada en localStorage y es la primera carga, mostrar modal
         if (lsKey && !localStorage.getItem(lsKey) && !userInteractedRef.current) {
             setShowInventorySelectModal(true);
         }
-
         if (candidate !== activeInventoryId) {
             setActiveInventoryId(candidate);
         }
     }, [inventories, activeInventoryId, user]);
 
-    const showNotification = (message, type = 'error', duration = 4000) => {
-        setNotification({ message, type });
-        window.clearTimeout(showNotification._t);
-        showNotification._t = window.setTimeout(() => setNotification({ message: '', type: '' }), duration);
-    };
+    // Global keyboard shortcuts: F2 -> search modal, Alt+1..9 -> switch tab
+    useEffect(() => {
+        const onKeyDown = (e) => {
+            if (e.key === 'F2') {
+                e.preventDefault();
+                setIsModalOpen(true);
+                return;
+            }
+            if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+                e.preventDefault();
+                setActiveTabId(e.key);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, []);
 
     const handleInventoryChange = async (newInventoryId) => {
         if (newInventoryId === activeInventoryId) return;
-        userInteractedRef.current = true; // Marca que el usuario ya intervino
+        userInteractedRef.current = true;
 
-        // Ajustar cantidades del carrito al stock disponible en el nuevo inventario
-        const newInventory = inventories.find(inv => inv.id === newInventoryId);
+        const newInventory = inventories.find((inv) => inv.id === newInventoryId);
         if (newInventory) {
-            setTabs(prevTabs => prevTabs.map(tab => {
-                const adjustedCart = tab.cart.map(item => {
-                    const productDocId = item.docId || item.id;
-                    const stockInNewInventory = Number(newInventory.products?.[productDocId]?.quantity) || 0;
-                    const currentQuantity = Number(item.quantity) || 0;
-                    const adjustedQuantity = Math.min(currentQuantity, stockInNewInventory);
-                    return {
-                        ...item,
-                        quantity: adjustedQuantity
-                    };
-                });
-                return { ...tab, cart: adjustedCart };
-            }));
+            const pendingMap = getPendingReservedMap(pendingSales, newInventoryId);
+            setTabs((prevTabs) =>
+                prevTabs.map((tab) => {
+                    const adjustedCart = tab.cart
+                        .map((item) => {
+                            const pid = item.docId || item.id;
+                            const stockInNew = Math.max(
+                                0,
+                                (Number(newInventory.products?.[pid]?.quantity) || 0) - (Number(pendingMap[pid]) || 0)
+                            );
+                            const adjustedQuantity = Math.min(Number(item.quantity) || 0, stockInNew);
+                            return { ...item, quantity: adjustedQuantity };
+                        })
+                        .filter((item) => item.quantity > 0);
+                    return { ...tab, cart: adjustedCart };
+                })
+            );
         }
 
         setActiveInventoryId(newInventoryId);
-
         const lsKey = user?.uid ? `activeInventory:${user.uid}` : null;
         if (lsKey) localStorage.setItem(lsKey, newInventoryId);
 
@@ -1007,476 +621,162 @@ function Cashier({ user }) {
             try {
                 await setDoc(doc(db, 'users', user.uid), { activeInventory: newInventoryId }, { merge: true });
             } catch {
-                showNotification("No se pudo guardar la selección de inventario.", 'error');
+                showNotification('No se pudo guardar la selección de inventario.', 'error');
             }
         }
     };
 
-    // NORMALIZAR / DEDUPLICAR ENTRADAS ANTIGUAS por cada pestaña
-    useEffect(() => {
-        setTabs(prevTabs => prevTabs.map(tab => {
-            const map = {};
-            let changed = false;
-            for (const item of tab.cart) {
-                const key = item.docId || item.id;
-                if (map[key]) {
-                    map[key].quantity += item.quantity;
-                    changed = true;
-                } else {
-                    map[key] = { ...item, docId: key };
-                }
-            }
-            return changed ? { ...tab, cart: Object.values(map) } : tab;
-        }));
-    }, []);
-
-    // Helper: disponibilidad real considerando inventario activo y reservas en otras pestañas
-    const getAvailableForProduct = (productDocId, qtyInThisTab = 0) => {
-        const key = productDocId;
-        const activeInv = inventories.find(inv => inv.id === activeInventoryId);
-        const totalStock = Number(activeInv?.products?.[key]?.quantity) || 0;
-        const reservedInOtherTabs = tabs.reduce((sum, t) => {
+    const getAvailableForProduct = useCallback((productDocId, qtyInThisTab = 0) => {
+        const activeInv = inventories.find((inv) => inv.id === activeInventoryId);
+        const totalStock = Number(activeInv?.products?.[productDocId]?.quantity) || 0;
+        const reservedOthers = tabs.reduce((sum, t) => {
             if (t.id === activeTabId) return sum;
-            const it = t.cart.find(i => (i.docId || i.id) === key);
+            const it = t.cart.find((i) => (i.docId || i.id) === productDocId);
             return sum + (it ? Number(it.quantity) || 0 : 0);
         }, 0);
-        return Math.max(0, totalStock - reservedInOtherTabs - qtyInThisTab);
-    };
+        const pendingQty = Number(pendingReservedMap[productDocId]) || 0;
+        return Math.max(0, totalStock - reservedOthers - pendingQty - qtyInThisTab);
+    }, [inventories, activeInventoryId, tabs, activeTabId, pendingReservedMap]);
 
-    // Helper: detalles de reservas en otras pestañas para un producto
-    const getReservedDetails = (productDocId) => {
+    const getReservedDetails = useCallback((productDocId) => {
         const details = [];
         let total = 0;
         for (const t of tabs) {
             if (t.id === activeTabId) continue;
-            const it = (t.cart || []).find(i => (i.docId || i.id) === productDocId);
+            const it = (t.cart || []).find((i) => (i.docId || i.id) === productDocId);
             if (it && Number(it.quantity) > 0) {
                 total += Number(it.quantity);
                 details.push({ tabId: t.id, qty: Number(it.quantity) });
             }
         }
-        return { total, details };
-    };
+        const pendingQty = Number(pendingReservedMap[productDocId]) || 0;
+        return { total, details, pendingQty };
+    }, [tabs, activeTabId, pendingReservedMap]);
 
     const handleAddProductToCart = (product, quantity = 1) => {
         const key = product.docId || product.id;
         if (!key) return;
+        const qtyToAdd = Math.max(1, Math.trunc(Number(quantity) || 1));
 
         let errorMsg = null;
 
-        updateCurrentTabCart(prev => {
-            const existing = prev.find(i => (i.docId || i.id) === key);
+        setCurrentTabCart((prev) => {
+            const existing = prev.find((i) => (i.docId || i.id) === key);
             const qtyInCart = existing ? Number(existing.quantity) : 0;
 
-            // ahora obtenemos el stock TOTAL desde el inventario activo (no desde product.totalStock)
-            const activeInv = inventories.find(inv => inv.id === activeInventoryId);
+            const activeInv = inventories.find((inv) => inv.id === activeInventoryId);
             const totalStock = Number(activeInv?.products?.[key]?.quantity) || Number(product.totalStock) || 0;
 
-            // CALCULA reservas en OTRAS pestañas
             const reservedInOtherTabs = tabs.reduce((sum, t) => {
                 if (t.id === activeTabId) return sum;
-                const it = t.cart.find(i => (i.docId || i.id) === key);
+                const it = t.cart.find((i) => (i.docId || i.id) === key);
                 return sum + (it ? Number(it.quantity) || 0 : 0);
             }, 0);
+            const pendingQty = Number(pendingReservedMap[key]) || 0;
 
-            const availableForActive = Math.max(0, totalStock - reservedInOtherTabs - qtyInCart);
+            const availableForActive = Math.max(0, totalStock - reservedInOtherTabs - pendingQty - qtyInCart);
 
             if (totalStock <= 0 || availableForActive <= 0) {
-                errorMsg = `"${product.name}" no tiene stock disponible para añadir (reservado en otras pestañas).`;
+                errorMsg = `"${product.name}" no tiene stock disponible (puede estar reservado en otra pestaña o venta pendiente).`;
                 return prev;
             }
-            if (quantity > availableForActive) {
-                errorMsg = `Solo puedes añadir ${availableForActive} unidad(es) más de "${product.name}" en esta pestaña.`;
+            if (qtyToAdd > availableForActive) {
+                errorMsg = `Solo puedes añadir ${availableForActive} unidad(es) más de "${product.name}".`;
                 return prev;
             }
 
             if (existing) {
-                return prev.map(i =>
+                return prev.map((i) =>
                     (i.docId || i.id) === key
-                        ? { ...i, docId: key, quantity: i.quantity + quantity, totalStock }
+                        ? { ...i, docId: key, quantity: i.quantity + qtyToAdd, totalStock }
                         : i
                 );
             }
 
-            // --- NUEVO: inicializar priceUsdAdjusted y Bs al agregar ---
-            const unit = calculateAmounts(product.price, appSettings.dolarBCV, appSettings.dolarParalelo);
-            const roundedUsdAdj = Number((unit.usdAdjusted || 0).toFixed(2));
-            const roundedPrice = Number((product.price || 0).toFixed(2));
-
-            return [...prev, {
-                ...product,
-                docId: key,
-                quantity,
-                totalStock,           // guardamos el totalStock que refleje el inventario activo al añadir
-                basePrice: product.price,      // precio original (oculto)
-                price: roundedPrice,          // price interno (redondeado a 2 decimales)
-                priceUsdAdjusted: roundedUsdAdj,
-                priceBs: unit.bs,
-                priceBsDecimals: unit.bsDecimals,
-                customPrice: false
-            }];
+            const basePrice = Number(product.price) || 0;
+            return [
+                ...prev,
+                {
+                    ...product,
+                    docId: key,
+                    quantity: qtyToAdd,
+                    totalStock,
+                    basePrice,
+                    price: to2(basePrice),
+                    customPrice: false,
+                },
+            ];
         });
 
         if (errorMsg) showNotification(errorMsg, 'error');
     };
 
     const handleRemoveProductFromCart = (productDocId) => {
-        setCurrentTabCart(curr => curr.filter(i => i.docId !== productDocId));
+        setCurrentTabCart((curr) => curr.filter((i) => i.docId !== productDocId));
     };
 
     const handleQuantityChange = (productDocId, newQuantity) => {
-        const q = newQuantity === '' ? 0 : Number(newQuantity);
+        const q = newQuantity === '' ? 0 : Math.trunc(Number(newQuantity));
         if (!Number.isFinite(q) || q < 0) return;
 
-        const activeInv = inventories.find(inv => inv.id === activeInventoryId);
-        const totalStock = Number(activeInv?.products?.[productDocId]?.quantity) || 0;
+        if (q === 0) {
+            handleRemoveProductFromCart(productDocId);
+            return;
+        }
 
-        // reservas en otras pestañas (excluyendo la activa)
+        const activeInv = inventories.find((inv) => inv.id === activeInventoryId);
+        const totalStock = Number(activeInv?.products?.[productDocId]?.quantity) || 0;
         const reservedInOtherTabs = tabs.reduce((sum, t) => {
             if (t.id === activeTabId) return sum;
-            const it = (t.cart || []).find(i => (i.docId || i.id) === productDocId);
+            const it = (t.cart || []).find((i) => (i.docId || i.id) === productDocId);
             return sum + (it ? Number(it.quantity) || 0 : 0);
         }, 0);
-
-        const allowedMax = Math.max(0, totalStock - reservedInOtherTabs);
-        const prodInfo = products.find(p => p.docId === productDocId);
+        const pendingQty = Number(pendingReservedMap[productDocId]) || 0;
+        const allowedMax = Math.max(0, totalStock - reservedInOtherTabs - pendingQty);
+        const prodInfo = products.find((p) => p.docId === productDocId);
 
         if (q > allowedMax) {
-            showNotification(`Stock máximo disponible para "${prodInfo?.name || ''}" es ${allowedMax} (reservado en otras pestañas).`, 'error');
-            setCurrentTabCart(curr => curr.map(i => i.docId === productDocId ? { ...i, quantity: allowedMax } : i));
-            return;
-        }
-        setCurrentTabCart(curr => curr.map(i => i.docId === productDocId ? { ...i, quantity: q } : i));
-    };
-
-    // Confirmar venta sin lecturas extra (usa inventario del contexto)
-    const handleConfirmSale = async () => {
-        if (cart.length === 0) { showNotification("El carrito está vacío.", 'error'); return; }
-        if (!activeInventoryId) { showNotification("No hay un inventario seleccionado.", 'error'); return; }
-        if (!activePaymentMethod) { showNotification("Selecciona un método de pago.", 'error'); return; }
-
-        setIsProcessingSale(true);
-        const inventoryDocRef = doc(db, 'inventories', activeInventoryId);
-        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-
-        let operationFn = null;
-
-        try {
-            // Validación local de stock
-            const activeInv = inventories.find(inv => inv.id === activeInventoryId);
-            if (!activeInv) throw new Error("El inventario seleccionado ya no existe.");
-
-            for (const item of cart) {
-                const stock = Number(activeInv.products?.[item.docId]?.quantity) || 0;
-                if (item.quantity > stock) {
-                    throw new Error(`Stock insuficiente para "${item.name}". Solo quedan ${stock}.`);
-                }
-            }
-
-            // Descontar con increment() (evita lecturas)
-            const updates = {};
-            for (const item of cart) {
-                updates[`products.${item.docId}.quantity`] = increment(-item.quantity);
-            }
-
-            // Prepare the remote operation so it can be retried
-            // Ensure a stable saleId for retries: persist pending sale info in localStorage
-            const pendingKey = user?.uid ? `cashier:pending:${user.uid}` : 'cashier:pending:anon';
-            let stored = null;
-            try { stored = JSON.parse(localStorage.getItem(pendingKey) || 'null'); } catch (e) { stored = null; }
-            const saleId = stored?.saleId || `sell_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-            // persist minimal payload so retries (or page reloads) use the same saleId
-            try { localStorage.setItem(pendingKey, JSON.stringify({ saleId, createdAt: Date.now() })); } catch (e) { }
-
-            operationFn = async () => {
-                // use a transaction to make the operation atomic and idempotent
-                const saleRef = doc(db, 'history', 'main', 'sells', saleId);
-                const to2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-                const items = cart.map(item => {
-                    const unit = calculateAmounts(item.price, appSettings.dolarBCV, appSettings.dolarParalelo);
-                    const unitPriceBsRounded = Math.max(0, Math.round(unit.bs));
-                    const subtotalUSD = item.price * item.quantity;
-                    const sub = calculateAmounts(subtotalUSD, appSettings.dolarBCV, appSettings.dolarParalelo);
-                    return {
-                        productDocId: item.docId,
-                        productId: item.id ?? null,
-                        name: item.name,
-                        quantity: item.quantity,
-                        unitPriceUSD: to2(item.price),
-                        ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
-                        unitPriceBs: unitPriceBsRounded,
-                        unitPriceUsdAdjusted: to2(unit.usdAdjusted),
-                        subtotalBs: Math.max(0, Math.round(unitPriceBsRounded * (Number(item.quantity) || 0))),
-                        subtotalUsdAdjusted: to2(sub.usdAdjusted),
-                    };
-                });
-
-                const cartTotal = cart.reduce((t, i) => t + (i.price * i.quantity), 0);
-                const totalsCalc = calculateAmounts(cartTotal, appSettings.dolarBCV, appSettings.dolarParalelo);
-                const totalsBsSum = items.reduce((acc, it) => acc + (Number(it.subtotalBs) || 0), 0);
-                const activeInventoryName = inventories.find(i => i.id === activeInventoryId)?.name || '';
-
-                // build inventory updates object
-                const updates = {};
-                for (const item of cart) updates[`products.${item.docId}.quantity`] = increment(-item.quantity);
-
-                // run transaction: check sale doc existence first to avoid duplicate application
-                await runTransaction(db, async (tx) => {
-                    const existing = await tx.get(saleRef);
-                    if (existing.exists()) {
-                        // already processed, nothing to do
-                        return;
-                    }
-
-                    // If user is signed in and there's a cedula, read the customer doc now (reads must come before writes)
-                    const cedRaw = (activeCustomer && (activeCustomer.id || activeCustomer.cedula)) || '';
-                    const cedId = normalizeCedula(cedRaw) || null;
-                    let existingCust = null;
-                    let custRef = null;
-                    if (user?.uid && cedId) {
-                        try {
-                            custRef = doc(db, 'customers', cedId);
-                            existingCust = await tx.get(custRef);
-                        } catch (e) {
-                            // If we cannot read customer (permissions), proceed without blocking the sale
-                            existingCust = null;
-                        }
-                    }
-
-                    // apply inventory updates (writes start after all reads)
-                    tx.update(inventoryDocRef, updates);
-
-                    // write or merge customer if we have a custRef and tx read succeeded or we are signed in
-                    try {
-                        if (custRef && user?.uid) {
-                            const normalizedName = titleCaseName(activeCustomer.name || '');
-                            const normalizedCed = normalizeCedula(activeCustomer.id || cedId || '');
-                            const custPayload = {
-                                name: normalizedName,
-                                phone: activeCustomer.phone || '',
-                                address: activeCustomer.address || '',
-                                cedula: normalizedCed || cedId,
-                                name_lower: (normalizedName || '').toLowerCase()
-                                // intentionally omit notes and any paymentMethod
-                            };
-                            if (existingCust && existingCust.exists()) {
-                                const old = existingCust.data() || {};
-                                const merged = { ...old };
-                                for (const k of ['name', 'phone', 'address']) {
-                                    if (custPayload[k]) merged[k] = custPayload[k];
-                                }
-                                merged.cedula = normalizedCed || cedId;
-                                merged.name_lower = (merged.name || '').toLowerCase();
-                                tx.set(custRef, merged, { merge: true });
-                            } else {
-                                tx.set(custRef, custPayload, { merge: true });
-                            }
-                        }
-                    } catch (custErr) {
-                        // do not block sale if customer save fails; just warn (avoid noisy logs)
-                        console.debug('Could not save customer in transaction:', custErr?.message || custErr);
-                    }
-
-                    tx.set(saleRef, {
-                        id: saleId,
-                        soldAt: serverTimestamp(),
-                        soldAtISO: new Date().toISOString(),
-                        userId: user?.uid || null,
-                        inventoryId: activeInventoryId,
-                        inventoryName: activeInventoryName,
-                        customer: {
-                            name: (activeCustomer && activeCustomer.name) || '',
-                            phone: (activeCustomer && activeCustomer.phone) || '',
-                            id: (activeCustomer && activeCustomer.id) || '',
-                            address: (activeCustomer && activeCustomer.address) || ''
-                        },
-                        notes: (activeCustomer && activeCustomer.notes) || '',
-                        paymentMethod: activePaymentMethod,
-                        items,
-                        totals: {
-                            bs: Math.max(0, Math.round(totalsBsSum)),
-                            usdAdjusted: to2(totalsCalc.usdAdjusted),
-                            usdInt: Math.max(0, Math.floor(totalsCalc.usdInt)),
-                            bsDecimals: Math.max(0, Math.round(totalsCalc.bsDecimals)),
-                        },
-                        ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
-                        summary: { itemCount: cart.reduce((n, i) => n + i.quantity, 0), productLines: cart.length }
-                    });
-                });
-
-                // reconcile other tabs after inventory update (same logic)
-                try {
-                    const currentStockMap = {};
-                    for (const [pid, pdata] of Object.entries(activeInv.products || {})) {
-                        currentStockMap[pid] = Number(pdata?.quantity) || 0;
-                    }
-                    const soldMap = cart.reduce((m, it) => { m[it.docId] = (m[it.docId] || 0) + Number(it.quantity || 0); return m; }, {});
-                    const stockAfterMap = {};
-                    for (const pid of Object.keys(soldMap)) {
-                        stockAfterMap[pid] = Math.max(0, (currentStockMap[pid] || 0) - soldMap[pid]);
-                    }
-
-                    const adjustedInfo = [];
-                    setTabs(prevTabs => {
-                        const clone = prevTabs.map(t => ({ ...t, cart: (t.cart || []).map(i => ({ ...i })) }));
-                        const otherTabs = clone.filter(t => t.id !== activeTabId).sort((a, b) => Number(a.id) - Number(b.id));
-
-                        for (const pid of Object.keys(stockAfterMap)) {
-                            let remaining = stockAfterMap[pid];
-                            for (const tab of otherTabs) {
-                                const item = tab.cart.find(i => i.docId === pid);
-                                if (!item) continue;
-                                const oldQty = item.quantity || 0;
-                                const allowed = Math.min(oldQty, remaining);
-                                if (oldQty !== allowed) {
-                                    adjustedInfo.push(`${item.name || pid}: ${oldQty}→${allowed}`);
-                                    item.quantity = allowed;
-                                }
-                                remaining = Math.max(0, remaining - allowed);
-                            }
-                        }
-                        return clone;
-                    });
-
-                    if (adjustedInfo.length) {
-                        const short = adjustedInfo.slice(0, 6).join(', ');
-                        const msg = `Se ajustaron cantidades en otras pestañas: ${short}${adjustedInfo.length > 6 ? '…' : ''}`;
-                        showNotification(msg, 'info', 6000);
-                    }
-                } catch (reconErr) {
-                    console.warn('Reconcilación de pestañas fallida:', reconErr);
-                }
-
-                // success: clear pending marker
-                try { localStorage.removeItem(pendingKey); } catch (e) { }
-            };
-
-            // Execute the remote operation now; if it fails the catch below
-            // will start the retry manager using the prepared operationFn.
-            await operationFn();
-
-            // success: local UI updates (only after operationFn completed without throwing)
-            showNotification("Venta realizada con éxito.", 'success');
-            // upsert customer into local cache so panel shows the new/updated customer immediately
-            try {
-                const custForCache = {
-                    id: normalizeCedula((activeCustomer && activeCustomer.id) || ''),
-                    cedula: normalizeCedula((activeCustomer && activeCustomer.id) || ''),
-                    name: titleCaseName((activeCustomer && activeCustomer.name) || ''),
-                    phone: (activeCustomer && activeCustomer.phone) || '',
-                    address: (activeCustomer && activeCustomer.address) || ''
-                };
-                upsertCustomerToLocalCache(custForCache);
-            } catch (e) { }
-
-            setCurrentTabCart([]);
-            setActiveTabCustomer({ ...defaultCustomer });
-            setActiveTabPaymentMethod('');
-        } catch (err) {
-            console.error('Error al procesar la venta:', err);
-            // If we prepared a remote operation, use retry manager
-            if (typeof operationFn === 'function') {
-                showErrorWithRetry('Error al procesar la venta', operationFn, 30).catch(() => { });
+            showNotification(`Stock máximo disponible para "${prodInfo?.name || ''}" es ${allowedMax}.`, 'error');
+            if (allowedMax <= 0) {
+                handleRemoveProductFromCart(productDocId);
             } else {
-                setError(err?.message || 'No se pudo completar la venta.');
-                showNotification(err?.message || 'No se pudo completar la venta.', 'error');
+                setCurrentTabCart((curr) => curr.map((i) => (i.docId === productDocId ? { ...i, quantity: allowedMax } : i)));
             }
-        } finally {
-            setIsProcessingSale(false);
-        }
-    };
-
-    // Wrapper that checks for cedula presence and shows a modal if missing
-    const [showCedulaConfirm, setShowCedulaConfirm] = useState(false);
-    const confirmSaleWithCedulaCheck = () => {
-        const ced = normalizeCedula(activeCustomer?.id || '');
-        if (!ced) {
-            // show professional confirmation modal
-            setShowCedulaConfirm(true);
             return;
         }
-        // otherwise proceed normally
-        handleConfirmSale();
+
+        setCurrentTabCart((curr) => curr.map((i) => (i.docId === productDocId ? { ...i, quantity: q } : i)));
     };
-
-    const handleProceedWithoutCedula = async () => {
-        setShowCedulaConfirm(false);
-        // proceed with the sale even though no cedula
-        await handleConfirmSale();
-    };
-
-    const cartTotal = useMemo(() => cart.reduce((t, i) => t + (i.price * i.quantity), 0), [cart]);
-    const totals = useMemo(() => {
-        const calc = (usd) => calculateAmounts(usd, appSettings.dolarBCV, appSettings.dolarParalelo);
-        const totalsFromUsd = calc(cartTotal); // mantiene USD igual que antes
-
-        // SUMAR los Bs por línea usando el precio unitario redondeado * cantidad
-        const sumBs = cart.reduce((s, item) => {
-            const unit = calc(Number(item.price) || 0);
-            const unitRounded = Math.max(0, Math.round(unit.bs));
-            const qty = Number(item.quantity) || 0;
-            return s + (unitRounded * qty);
-        }, 0);
-
-        // sumar bsDecimals por línea a partir de la parte decimal por unidad * cantidad
-        const sumBsDecimals = cart.reduce((s, item) => {
-            const unit = calc(Number(item.price) || 0);
-            const qty = Number(item.quantity) || 0;
-            return s + ((Number(unit.bsDecimals) || 0) * qty);
-        }, 0);
-
-        return {
-            ...totalsFromUsd,
-            bs: sumBs,
-            bsDecimals: sumBsDecimals
-        };
-    }, [cart, cartTotal, appSettings.dolarBCV, appSettings.dolarParalelo]);
-    // const activeInventoryName = useMemo(() => inventories.find(inv => inv.id === activeInventoryId)?.name || 'Ninguno', [inventories, activeInventoryId]);
 
     const incrementQuantity = (docId) => {
-        const item = cart.find(i => i.docId === docId);
+        const item = cart.find((i) => i.docId === docId);
         if (!item) return;
         handleQuantityChange(docId, item.quantity + 1);
     };
 
     const decrementQuantity = (docId) => {
-        const item = cart.find(i => i.docId === docId);
+        const item = cart.find((i) => i.docId === docId);
         if (!item) return;
         const next = item.quantity - 1;
-        if (next <= 0) {
-            handleRemoveProductFromCart(docId);
-        } else {
-            handleQuantityChange(docId, next);
+        if (next <= 0) handleRemoveProductFromCart(docId);
+        else handleQuantityChange(docId, next);
+    };
+
+    const commitQtyEdit = (docId) => {
+        const mapKey = `${activeTabId}:${docId}`;
+        const raw = qtyEditMap[mapKey];
+        if (raw === undefined) return;
+        const cleaned = String(raw).trim();
+        if (cleaned !== '') {
+            handleQuantityChange(docId, cleaned);
         }
+        setQtyEditMap((prev) => {
+            const next = { ...prev };
+            delete next[mapKey];
+            return next;
+        });
     };
 
-    // NUEVO: cambiar precio unitario (USD) solo para la línea del carrito
-    const handleUnitPriceChange = (docId, raw) => {
-        const cleaned = String(raw).replace(',', '.').trim();
-        // permitir campo vacío -> 0
-        const num = cleaned === '' ? 0 : parseFloat(cleaned);
-        if (cleaned !== '' && (!Number.isFinite(num) || num < 0)) return;
-
-        setCurrentTabCart(curr => curr.map(i => {
-            if (i.docId !== docId) return i;
-            const newPrice = cleaned === '' ? 0 : num;
-            // calcular equivalencias en Bs usando la función existente
-            const unit = calculateAmounts(newPrice, appSettings.dolarBCV, appSettings.dolarParalelo);
-            return {
-                ...i,
-                // price es el precio editable (visible y usado en la venta)
-                price: newPrice,
-                // marca que fue editado (no mostramos basePrice)
-                customPrice: true,
-                // guardamos los valores calculados para mostrar sin recálculo extra
-                priceBs: unit.bs,
-                priceUsdAdjusted: unit.usdAdjusted,
-                priceBsDecimals: unit.bsDecimals
-            };
-        }));
-    };
-
-    // NUEVO: editar el USD "AJUSTADO" visible -> recalcula price (USD interno) y Bs
     const handleAdjustedUsdChange = (docId, raw) => {
         const cleaned = String(raw).replace(',', '.').trim();
         const num = cleaned === '' ? 0 : parseFloat(cleaned);
@@ -1485,47 +785,552 @@ function Cashier({ user }) {
         const bcv = Number(appSettings.dolarBCV) || 1;
         const par = Number(appSettings.dolarParalelo) || 1;
 
-        // Redondear a 2 decimales al asignar (commit)
-        setCurrentTabCart(curr => curr.map(i => {
-            if (i.docId !== docId) return i;
-            const newUsdAdjusted = cleaned === '' ? 0 : num;
-            const newUsdAdjustedRounded = Number(newUsdAdjusted.toFixed(2));
-            // regla de 3 inversa: price (USD interno) = usdAdjusted * BCV / Paralelo
-            const newPrice = (newUsdAdjustedRounded * bcv) / par;
-            const newPriceRounded = Number(newPrice.toFixed(2));
-            const unit = calculateAmounts(newPriceRounded, bcv, par);
-            return {
-                ...i,
-                price: newPriceRounded,
-                priceUsdAdjusted: newUsdAdjustedRounded,
-                priceBs: unit.bs,
-                priceBsDecimals: unit.bsDecimals,
-                customPrice: true
-            };
-        }));
+        setCurrentTabCart((curr) =>
+            curr.map((i) => {
+                if (i.docId !== docId) return i;
+                const newUsdAdjusted = cleaned === '' ? 0 : to2(num);
+                const newPrice = bcv > 0 && par > 0 ? to2((newUsdAdjusted * bcv) / par) : newUsdAdjusted;
+                return {
+                    ...i,
+                    price: newPrice,
+                    customPrice: true,
+                };
+            })
+        );
     };
 
-    // RESET restaura a basePrice -> recalcula adjusted y Bs
-    const resetUnitPrice = (docId) => {
-        setCurrentTabCart(curr => curr.map(i => {
-            if (i.docId !== docId) return i;
-            const base = i.basePrice ?? i.price ?? 0;
-            const baseRounded = Number(Number(base).toFixed(2));
-            const unit = calculateAmounts(baseRounded, appSettings.dolarBCV, appSettings.dolarParalelo);
-            return {
-                ...i,
-                price: baseRounded,
-                customPrice: false,
-                priceUsdAdjusted: Number(unit.usdAdjusted.toFixed(2)),
-                priceBs: unit.bs,
-                priceBsDecimals: unit.bsDecimals
-            };
-        }));
+    const commitPriceEdit = (docId) => {
+        const mapKey = `${activeTabId}:${docId}`;
+        const raw = priceEditMap[mapKey];
+        if (raw === undefined) return;
+        handleAdjustedUsdChange(docId, raw);
+        setPriceEditMap((prev) => {
+            const next = { ...prev };
+            delete next[mapKey];
+            return next;
+        });
     };
+
+    const resetUnitPrice = (docId) => {
+        setCurrentTabCart((curr) =>
+            curr.map((i) => {
+                if (i.docId !== docId) return i;
+                const base = i.basePrice ?? i.price ?? 0;
+                return {
+                    ...i,
+                    price: to2(base),
+                    customPrice: false,
+                };
+            })
+        );
+    };
+
+    // Totals & Change calculator (100% consistent)
+    const totals = useMemo(
+        () => calculateCartTotals(cart, appSettings.dolarBCV, appSettings.dolarParalelo, activeDiscountPercent),
+        [cart, appSettings.dolarBCV, appSettings.dolarParalelo, activeDiscountPercent]
+    );
+
+    const changeInfo = useMemo(
+        () =>
+            calculatePaymentChange({
+                totalBs: totals.bs,
+                bcvRate: appSettings.dolarBCV,
+                tenderUsd: activeTenderUsd,
+                tenderBs: activeTenderBs,
+            }),
+        [totals.bs, appSettings.dolarBCV, activeTenderUsd, activeTenderBs]
+    );
+
+    const multiPaySummary = useMemo(
+        () => summarizePaymentLines(activePaymentLines, totals.bs, appSettings.dolarBCV),
+        [activePaymentLines, totals.bs, appSettings.dolarBCV]
+    );
+
+    const handleSelectPaymentMethod = (methodId) => {
+        updateActiveTab((t) => {
+            const patch = { paymentMethod: methodId };
+            if (methodId === 'debt') {
+                const curDebt = t.debtInfo || createEmptyDebtInfo();
+                patch.debtInfo = {
+                    ...curDebt,
+                    customerName: curDebt.customerName || t.customer?.name || '',
+                    customerPhone: curDebt.customerPhone || t.customer?.phone || '',
+                    receivedBy: curDebt.receivedBy || currentUserDisplayName,
+                };
+            }
+            return { ...t, ...patch };
+        });
+    };
+
+    // Reconcile other tabs after a sale (by explicit saleTabId)
+    const reconcileOtherTabsAfterSale = useCallback((soldItems, saleTabId, invSnapshot) => {
+        try {
+            const soldMap = soldItems.reduce((m, it) => {
+                m[it.productDocId] = (m[it.productDocId] || 0) + Number(it.quantity || 0);
+                return m;
+            }, {});
+
+            const pendingMap = getPendingReservedMap(pendingSales, invSnapshot.id);
+            const stockAfterMap = {};
+            for (const pid of Object.keys(soldMap)) {
+                const currentQty = Number(invSnapshot.products?.[pid]?.quantity) || 0;
+                const alreadyPending = Number(pendingMap[pid]) || 0;
+                stockAfterMap[pid] = Math.max(0, currentQty - alreadyPending - soldMap[pid]);
+            }
+
+            const adjustedInfo = [];
+            setTabs((prevTabs) => {
+                const clone = prevTabs.map((t) => ({ ...t, cart: (t.cart || []).map((i) => ({ ...i })) }));
+                const otherTabs = clone
+                    .filter((t) => t.id !== saleTabId)
+                    .sort((a, b) => Number(a.id) - Number(b.id));
+
+                for (const pid of Object.keys(stockAfterMap)) {
+                    let remaining = stockAfterMap[pid];
+                    for (const tab of otherTabs) {
+                        const item = tab.cart.find((i) => i.docId === pid);
+                        if (!item) continue;
+                        const oldQty = Number(item.quantity) || 0;
+                        const allowed = Math.min(oldQty, remaining);
+                        if (oldQty !== allowed) {
+                            adjustedInfo.push(`${item.name || pid}: ${oldQty}→${allowed}`);
+                            item.quantity = allowed;
+                        }
+                        remaining = Math.max(0, remaining - allowed);
+                    }
+                }
+                for (const t of clone) {
+                    t.cart = t.cart.filter((i) => Number(i.quantity) > 0);
+                }
+                return clone;
+            });
+
+            if (adjustedInfo.length > 0) {
+                const short = adjustedInfo.slice(0, 4).join(', ');
+                showNotification(
+                    `Se ajustó stock en otras pestañas: ${short}${adjustedInfo.length > 4 ? '…' : ''}`,
+                    'info',
+                    5500
+                );
+            }
+        } catch (reconErr) {
+            console.warn('Reconciliación de pestañas fallida:', reconErr);
+        }
+    }, [pendingSales, showNotification]);
+
+    // Confirm sale — offline-safe, idempotent, zero double-clicks, zero tab leakage
+    const handleConfirmSale = async () => {
+        if (processingRef.current || isProcessingSale) return;
+
+        const saleTabId = activeTabId;
+        const tabSnapshot = tabs.find((t) => t.id === saleTabId);
+        if (!tabSnapshot) return;
+
+        const validCart = (tabSnapshot.cart || []).filter((it) => it?.docId && Number(it.quantity) > 0);
+        if (validCart.length === 0) {
+            showNotification('El carrito está vacío.', 'error');
+            return;
+        }
+        if (!activeInventoryId) {
+            showNotification('No hay un inventario seleccionado.', 'error');
+            return;
+        }
+        if (!tabSnapshot.paymentMethod) {
+            showNotification('Selecciona un método de pago.', 'error');
+            return;
+        }
+
+        const activeInv = inventories.find((inv) => inv.id === activeInventoryId);
+        if (!activeInv) {
+            showNotification('El inventario seleccionado ya no existe.', 'error');
+            return;
+        }
+
+        // Local stock validation (including pending queue)
+        for (const item of validCart) {
+            const rawStock = Number(activeInv.products?.[item.docId]?.quantity) || 0;
+            const pendingQty = Number(pendingReservedMap[item.docId]) || 0;
+            const avail = Math.max(0, rawStock - pendingQty);
+            if (item.quantity > avail) {
+                showNotification(`Stock insuficiente para "${item.name}". Disponible: ${avail}.`, 'error');
+                return;
+            }
+        }
+
+        const isDebtSale = tabSnapshot.paymentMethod === 'debt';
+        const isMixtoSale = tabSnapshot.paymentMethod === 'mixto';
+        const tabTotalsCheck = calculateCartTotals(
+            validCart,
+            appSettings.dolarBCV,
+            appSettings.dolarParalelo,
+            tabSnapshot.discountPercent
+        );
+        const tabMultiSummary = summarizePaymentLines(
+            tabSnapshot.paymentLines || [],
+            tabTotalsCheck.bs,
+            appSettings.dolarBCV
+        );
+
+        if (isMixtoSale) {
+            if (tabMultiSummary.normalized.length === 0) {
+                showNotification('Ingresa los montos en el desglose de pagos (Varios métodos).', 'error');
+                return;
+            }
+            if (!tabMultiSummary.isCovered) {
+                showNotification(`Faltan ${formatBs(tabMultiSummary.remainingBs)} por cubrir. Si quedará pendiente, usa "Deuda / Fiar".`, 'error', 5500);
+                return;
+            }
+        }
+
+        if (isDebtSale) {
+            const dInfo = tabSnapshot.debtInfo || createEmptyDebtInfo();
+            if (!String(dInfo.customerName || '').trim()) {
+                showNotification('Escribe el nombre del cliente que queda debiendo.', 'error');
+                return;
+            }
+            if (!String(dInfo.receivedBy || '').trim()) {
+                showNotification('Indica quién recibió/autorizó la deuda.', 'error');
+                return;
+            }
+            if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+                showNotification('Sin conexión: para registrar una deuda necesitas conexión a internet. Tu pestaña sigue intacta.', 'error', 6000);
+                return;
+            }
+            if (tabMultiSummary.paidBs > tabTotalsCheck.bs + 1) {
+                showNotification('El abono inicial supera el total de la venta. Si pagó completo, cóbralo como venta normal.', 'error', 5500);
+                return;
+            }
+        }
+
+        processingRef.current = true;
+        setIsProcessingSale(true);
+
+        try {
+            const saleId = generateSaleId();
+            const saleTotals = tabTotalsCheck;
+            const saleChange = calculatePaymentChange({
+                totalBs: saleTotals.bs,
+                bcvRate: appSettings.dolarBCV,
+                tenderUsd: tabSnapshot.tenderUsd,
+                tenderBs: tabSnapshot.tenderBs,
+            });
+
+            const items = validCart.map((item) => {
+                const unit = calculateAmounts(item.price, appSettings.dolarBCV, appSettings.dolarParalelo);
+                const unitPriceBsRounded = Math.max(0, Math.round(unit.bs));
+                const subtotalBs = Math.max(0, Math.round(unitPriceBsRounded * Number(item.quantity)));
+                const subtotalUsdAdjusted = appSettings.dolarBCV > 0
+                    ? to2(subtotalBs / appSettings.dolarBCV)
+                    : to2(item.price * Number(item.quantity));
+                return {
+                    productDocId: item.docId,
+                    productId: item.id ?? null,
+                    name: item.name,
+                    quantity: Number(item.quantity),
+                    unitPriceUSD: to2(item.price),
+                    ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
+                    unitPriceBs: unitPriceBsRounded,
+                    unitPriceUsdAdjusted: to2(unit.usdAdjusted),
+                    subtotalBs,
+                    subtotalUsdAdjusted,
+                };
+            });
+
+            // --- FLUJO DE DEUDA / FIAR ---
+            if (isDebtSale) {
+                const dInfo = tabSnapshot.debtInfo || createEmptyDebtInfo();
+                const originalBaseUsd = appSettings.dolarParalelo > 0
+                    ? to4(saleTotals.bs / appSettings.dolarParalelo)
+                    : to4(saleTotals.baseUsd);
+
+                await createDebtSaleInFirestore(db, {
+                    saleId,
+                    userId: user?.uid || null,
+                    inventoryId: activeInventoryId,
+                    inventoryName: activeInv.name || '',
+                    customerName: dInfo.customerName,
+                    customerPhone: dInfo.customerPhone || tabSnapshot.customer?.phone || '',
+                    customerAddress: tabSnapshot.customer?.address || '',
+                    receivedBy: dInfo.receivedBy,
+                    notes: tabSnapshot.notes || '',
+                    dueNote: dInfo.dueNote || '',
+                    items,
+                    originalBaseUsd,
+                    originalTotals: saleTotals,
+                    discountPercent: saleTotals.discountPercent,
+                    discountBs: saleTotals.discountBs,
+                    ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
+                    initialPayments: tabMultiSummary.normalized,
+                    initialPaidBs: tabMultiSummary.paidBs,
+                });
+
+                updateTabById(saleTabId, () => createEmptyTab(saleTabId));
+                reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                showNotification(
+                    tabMultiSummary.paidBs > 0
+                        ? `Deuda registrada para ${dInfo.customerName.trim()} (con abono inicial de ${formatBs(tabMultiSummary.paidBs)}).`
+                        : `Deuda registrada para ${dInfo.customerName.trim()}.`,
+                    'success',
+                    4500
+                );
+                return;
+            }
+
+            // --- FLUJO NORMAL O MULTI-PAGO ---
+            let finalPaymentMethod = tabSnapshot.paymentMethod;
+            let finalPayments = [];
+            let finalPaymentRef = tabSnapshot.paymentRef?.trim() || '';
+
+            if (isMixtoSale) {
+                finalPayments = tabMultiSummary.normalized;
+                finalPaymentMethod = tabMultiSummary.resolvedMethod || 'mixto';
+                finalPaymentRef = [finalPaymentRef, tabMultiSummary.combinedRef].filter(Boolean).join(' / ');
+            } else {
+                const cur = getMethodCurrency(finalPaymentMethod);
+                finalPayments = [{
+                    method: finalPaymentMethod,
+                    currency: cur,
+                    amountUsd: cur === 'USD'
+                        ? saleTotals.usdAdjusted
+                        : (appSettings.dolarBCV > 0 ? to2(saleTotals.bs / appSettings.dolarBCV) : saleTotals.usdAdjusted),
+                    amountBs: saleTotals.bs,
+                    ref: finalPaymentRef,
+                }];
+            }
+
+            const paymentDetails = saleChange.hasInput
+                ? {
+                    tenderUsd: saleChange.paidUsd,
+                    tenderBs: saleChange.paidBs,
+                    paidTotalBs: saleChange.paidTotalBs,
+                    changeBs: saleChange.changeBs,
+                    changeUsdInt: saleChange.changeUsdInt,
+                    changeBsRest: saleChange.changeBsRest,
+                    remainingBs: saleChange.remainingBs,
+                }
+                : null;
+
+            const combinedNotes = [
+                finalPaymentRef ? `Ref: ${finalPaymentRef}` : '',
+                tabSnapshot.notes ? tabSnapshot.notes.trim() : '',
+            ].filter(Boolean).join(' · ');
+
+            const saleRecord = {
+                saleId,
+                createdAt: Date.now(),
+                soldAtISO: new Date().toISOString(),
+                userId: user?.uid || null,
+                inventoryId: activeInventoryId,
+                inventoryName: activeInv.name || '',
+                customer: {
+                    name: tabSnapshot.customer?.name?.trim() || '',
+                    phone: tabSnapshot.customer?.phone?.trim() || '',
+                    id: '',
+                    address: tabSnapshot.customer?.address?.trim() || '',
+                },
+                notes: combinedNotes,
+                paymentRef: finalPaymentRef,
+                paymentMethod: finalPaymentMethod,
+                payments: finalPayments,
+                paymentDetails,
+                discountPercent: saleTotals.discountPercent,
+                discountBs: saleTotals.discountBs,
+                items,
+                totals: {
+                    bs: saleTotals.bs,
+                    subtotalBs: saleTotals.subtotalBs,
+                    usdAdjusted: saleTotals.usdAdjusted,
+                    baseUsd: saleTotals.baseUsd,
+                    usdInt: saleTotals.usdInt,
+                    bsDecimals: saleTotals.bsDecimals,
+                },
+                ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
+                summary: {
+                    itemCount: items.reduce((n, i) => n + i.quantity, 0),
+                    productLines: items.length,
+                },
+            };
+
+            // If browser is offline, enqueue directly and free the tab immediately
+            if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+                enqueueSale(user?.uid, {
+                    ...saleRecord,
+                    queuedOffline: true,
+                    status: 'pending',
+                    lastError: 'Guardada sin conexión.',
+                });
+                updateTabById(saleTabId, () => createEmptyTab(saleTabId));
+                reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                showNotification(
+                    'Sin conexión: venta guardada en pendientes. Se subirá automáticamente al volver internet.',
+                    'info',
+                    6000
+                );
+                return;
+            }
+
+            try {
+                await commitSaleToFirestore(db, saleRecord, { timeoutMs: 10000 });
+                updateTabById(saleTabId, () => createEmptyTab(saleTabId));
+                reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                showNotification('Venta realizada con éxito.', 'success', 3500);
+            } catch (err) {
+                console.error('Error al procesar la venta:', err);
+                if (isRetryableSyncError(err)) {
+                    if (typeof reportConnectionIssue === 'function') {
+                        reportConnectionIssue();
+                    }
+                    enqueueSale(user?.uid, {
+                        ...saleRecord,
+                        queuedOffline: true,
+                        status: 'pending',
+                        attempts: 1,
+                        lastError: err?.message || 'Error de conexión al enviar venta.',
+                        lastAttemptAt: Date.now(),
+                    });
+                    updateTabById(saleTabId, () => createEmptyTab(saleTabId));
+                    reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                    showNotification(
+                        'Conexión inestable: venta guardada en pendientes. Puedes seguir vendiendo, se sincronizará sola.',
+                        'info',
+                        6500
+                    );
+                } else {
+                    showNotification(err?.message || 'No se pudo completar la venta.', 'error', 6000);
+                }
+            }
+        } catch (err) {
+            console.error('Error preparando venta:', err);
+            setError(err?.message || 'No se pudo completar la venta.');
+            showNotification(err?.message || 'No se pudo completar la venta.', 'error');
+        } finally {
+            processingRef.current = false;
+            setIsProcessingSale(false);
+        }
+    };
+
+    // Load today's sales summary (Firestore + local unsynced pending queue)
+    const openTodaySummary = async () => {
+        setShowTodayModal(true);
+        setTodayLoading(true);
+        setTodayError('');
+        try {
+            const startOfDay = new Date();
+            startOfDay.setHours(0, 0, 0, 0);
+            const startTs = Timestamp.fromDate(startOfDay);
+            const sellsRef = collection(db, 'history', 'main', 'sells');
+            const q = query(sellsRef, where('soldAt', '>=', startTs), orderBy('soldAt', 'desc'));
+            const snap = await getDocs(q);
+            const remote = snap.docs
+                .map((d) => ({ id: d.id, ...d.data() }))
+                .filter((s) => !s.refunded);
+            setTodaySales(remote);
+        } catch (err) {
+            console.warn('Error cargando resumen de hoy:', err);
+            setTodayError('No se pudo cargar el historial del servidor (mostrando ventas pendientes locales si hay).');
+            setTodaySales([]);
+        } finally {
+            setTodayLoading(false);
+        }
+    };
+
+    const todaySummary = useMemo(() => {
+        const startOfDayMs = new Date().setHours(0, 0, 0, 0);
+        const byId = new Map();
+        for (const s of todaySales) {
+            if (!s.refunded) byId.set(s.id, { ...s, _pending: false });
+        }
+        let pendingTodayCount = 0;
+        for (const p of pendingSales) {
+            const ts = Number(p.createdAt || p.queuedAt || 0);
+            if (ts >= startOfDayMs && !byId.has(p.saleId)) {
+                byId.set(p.saleId, { ...p, id: p.saleId, _pending: true });
+                pendingTodayCount += 1;
+            }
+        }
+
+        const list = Array.from(byId.values());
+        const byMethod = {};
+        let totalBs = 0;
+        let totalUsd = 0;
+        let totalItems = 0;
+        let debtSalesCount = 0;
+        let debtPaymentsCount = 0;
+
+        for (const s of list) {
+            const bs = Number(s.totals?.bs) || 0;
+            const usd = Number(s.totals?.usdAdjusted) || 0;
+            const itemsCount = Number(s.summary?.itemCount) || 0;
+            totalItems += itemsCount;
+
+            if (s.paymentMethod === 'debt' || s.recordType === 'debt_sale') {
+                debtSalesCount += 1;
+                continue;
+            }
+            if (s.paymentMethod === 'debt_payment' || s.recordType === 'debt_payment') {
+                debtPaymentsCount += 1;
+            }
+
+            totalBs += bs;
+            totalUsd += usd;
+
+            // If detailed payments[] exist (multi-payment or debt payment), attribute each slice to its real method
+            if (Array.isArray(s.payments) && s.payments.length > 0) {
+                for (const p of s.payments) {
+                    const pm = p.method || 'otro';
+                    const pBs = Number(p.amountBs) || 0;
+                    const pUsd = Number(p.amountUsd) || 0;
+                    if (!byMethod[pm]) byMethod[pm] = { count: 0, bs: 0, usd: 0 };
+                    byMethod[pm].count += 1;
+                    byMethod[pm].bs += pBs;
+                    byMethod[pm].usd += pUsd;
+                }
+            } else {
+                const m = s.paymentMethod || 'otro';
+                if (!byMethod[m]) byMethod[m] = { count: 0, bs: 0, usd: 0 };
+                byMethod[m].count += 1;
+                byMethod[m].bs += bs;
+                byMethod[m].usd += usd;
+            }
+        }
+
+        return {
+            salesCount: list.filter((s) => s.paymentMethod !== 'debt_payment' && s.recordType !== 'debt_payment').length,
+            debtSalesCount,
+            debtPaymentsCount,
+            pendingTodayCount,
+            totalBs,
+            totalUsd: to2(totalUsd),
+            totalItems,
+            byMethod,
+        };
+    }, [todaySales, pendingSales]);
+
+    const tabMetrics = useMemo(() => {
+        const map = {};
+        for (const t of tabs) {
+            const itemCount = (t.cart || []).reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+            const hasMeta = Boolean(t.paymentRef?.trim() || t.notes?.trim() || t.customer?.name?.trim());
+            const tabTotals = itemCount > 0
+                ? calculateCartTotals(t.cart, appSettings.dolarBCV, appSettings.dolarParalelo, t.discountPercent)
+                : null;
+            map[t.id] = { itemCount, hasMeta, bs: tabTotals?.bs || 0 };
+        }
+        return map;
+    }, [tabs, appSettings.dolarBCV, appSettings.dolarParalelo]);
+
+    const openTabsCount = useMemo(
+        () => Object.values(tabMetrics).filter((m) => m.itemCount > 0).length,
+        [tabMetrics]
+    );
+
+    const hasAnyCustomerInfo = Boolean(
+        activeCustomer.name?.trim() || activeCustomer.phone?.trim() || activeCustomer.address?.trim()
+    );
 
     return (
         <>
-            {/* 4. Renderizar la notificación con la clase de tipo dinámico */}
             {notification.message && (
                 <div
                     className={`app-toast app-toast-fixed ${notification.type}`}
@@ -1542,28 +1347,47 @@ function Cashier({ user }) {
                     {notification.message}
                 </div>
             )}
+
             <section className="cashier-container">
                 <article>
                     <header>
-                        {/* --- INICIO DE LA MODIFICACIÓN VISUAL --- */}
                         <div className="cashier-header">
                             <div className="header-left">
                                 <h2 style={{ margin: 0 }}>Ventas</h2>
+                                {openTabsCount > 1 && (
+                                    <span className="open-tabs-chip" title="Pestañas con productos cargados">
+                                        {openTabsCount} activas
+                                    </span>
+                                )}
                             </div>
 
-                            {/* PESTAÑAS: 9 pestañas fijas (1..9) */}
+                            {/* 9 pestañas fijas con badges visuales para evitar olvidos */}
                             <div className="tabs-row" role="tablist" aria-label="Pestañas de ventas">
-                                {tabs.map(t => (
-                                    <button
-                                        key={t.id}
-                                        role="tab"
-                                        aria-selected={t.id === activeTabId}
-                                        className={`tab-btn${t.id === activeTabId ? ' active' : ''}`}
-                                        onClick={() => setActiveTabId(t.id)}
-                                    >
-                                        {t.name}
-                                    </button>
-                                ))}
+                                {tabs.map((t) => {
+                                    const meta = tabMetrics[t.id] || { itemCount: 0, hasMeta: false, bs: 0 };
+                                    const hasItems = meta.itemCount > 0;
+                                    const tooltip = hasItems
+                                        ? `Pestaña ${t.name}: ${meta.itemCount} ítem(s) · ${formatBs(meta.bs)}`
+                                        : `Pestaña ${t.name} (vacía) — Atajo Alt+${t.name}`;
+                                    return (
+                                        <button
+                                            key={t.id}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={t.id === activeTabId}
+                                            className={`tab-btn${t.id === activeTabId ? ' active' : ''}${hasItems ? ' has-items' : ''}${!hasItems && meta.hasMeta ? ' has-note' : ''}`}
+                                            onClick={() => setActiveTabId(t.id)}
+                                            title={tooltip}
+                                        >
+                                            <span>{t.name}</span>
+                                            {hasItems && (
+                                                <span className="tab-badge" aria-label={`${meta.itemCount} productos`}>
+                                                    {meta.itemCount > 99 ? '99+' : meta.itemCount}
+                                                </span>
+                                            )}
+                                        </button>
+                                    );
+                                })}
                             </div>
 
                             <div className="right-controls">
@@ -1571,32 +1395,39 @@ function Cashier({ user }) {
                                     <label htmlFor="main-inventory-select">Inventario:</label>
                                     <select
                                         id="main-inventory-select"
-                                        className='app-inventory-selector'
+                                        className="app-inventory-selector"
                                         value={activeInventoryId || ''}
                                         onChange={(e) => handleInventoryChange(e.target.value)}
                                         disabled={loading}
                                     >
                                         {inventories.length === 0 && <option>Cargando...</option>}
-                                        {inventories.map(inv => (
+                                        {inventories.map((inv) => (
                                             <option key={inv.id} value={inv.id}>
                                                 {inv.name}
                                             </option>
                                         ))}
                                     </select>
                                 </div>
+
+                                <button
+                                    type="button"
+                                    className="today-btn"
+                                    title="Ver resumen de ventas de hoy"
+                                    onClick={openTodaySummary}
+                                >
+                                    Hoy
+                                </button>
+
                                 <button
                                     type="button"
                                     className="settings-btn"
                                     title="Preferencias"
                                     onClick={() => setShowPreferences(true)}
                                 >
-                                    <span aria-hidden>⚙</span>
+                                    <span aria-hidden="true">⚙</span>
                                 </button>
                             </div>
-
-
                         </div>
-                        {/* --- FIN DE LA MODIFICACIÓN VISUAL --- */}
                     </header>
 
                     {loading && <p>Cargando productos...</p>}
@@ -1605,6 +1436,32 @@ function Cashier({ user }) {
                     {!loading && !error && (
                         <>
                             <figure className="cart-area">
+                                <div className="cart-top-bar">
+                                    <span className="cart-tab-label">
+                                        Pestaña {activeTabId}
+                                        {cart.length > 0 && ` · ${cart.reduce((s, i) => s + i.quantity, 0)} ítem(s)`}
+                                    </span>
+                                    <div className="cart-top-actions">
+                                        <button
+                                            type="button"
+                                            className="cart-quick-add-btn"
+                                            onClick={() => setIsModalOpen(true)}
+                                            title="Buscar y añadir producto (F2)"
+                                        >
+                                            + Añadir producto <kbd>F2</kbd>
+                                        </button>
+                                        {cart.length > 0 && (
+                                            <button
+                                                type="button"
+                                                className="cart-clear-btn"
+                                                onClick={() => setShowClearCartConfirm(true)}
+                                            >
+                                                Vaciar
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
                                 <div className="cart-header-row">
                                     <div>Producto</div>
                                     <div>Precio</div>
@@ -1612,44 +1469,52 @@ function Cashier({ user }) {
                                     <div>Subtotal</div>
                                     <div></div>
                                 </div>
+
                                 <div className="cart-body">
                                     {cart.length === 0 && (
-                                        <div className="cart-empty">Añade productos para empezar una venta.</div>
+                                        <div className="cart-empty">
+                                            Añade productos con el botón <strong>+</strong> o presiona <kbd>F2</kbd> para empezar una venta.
+                                        </div>
                                     )}
-                                    {cart.map(item => {
-                                        // compute per-item unit and rounded Bs values
+                                    {cart.map((item) => {
                                         const unitCalc = calculateAmounts(item.price, appSettings.dolarBCV, appSettings.dolarParalelo);
-                                        const unit = {
-                                            bs: item.priceBs ?? unitCalc.bs,
-                                            usdAdjusted: item.priceUsdAdjusted ?? unitCalc.usdAdjusted,
-                                            bsDecimals: item.priceBsDecimals ?? unitCalc.bsDecimals
-                                        };
-                                        // rounded unit Bs used in UI and history: follow existing policy (already rounded in calculateAmounts)
-                                        const unitPriceBsRounded = Math.max(0, Math.round(unit.bs));
-                                        const subtotalUSD = item.price * item.quantity;
+                                        const unitPriceBsRounded = Math.max(0, Math.round(unitCalc.bs));
                                         const subtotalBsRounded = Math.max(0, Math.round(unitPriceBsRounded * (Number(item.quantity) || 0)));
-                                        const sub = calculateAmounts(subtotalUSD, appSettings.dolarBCV, appSettings.dolarParalelo);
+                                        const subtotalUsdDisplay = appSettings.dolarBCV > 0
+                                            ? to2(subtotalBsRounded / appSettings.dolarBCV)
+                                            : to2(item.price * (Number(item.quantity) || 0));
+
+                                        const priceKey = `${activeTabId}:${item.docId}`;
+                                        const qtyKey = `${activeTabId}:${item.docId}`;
+                                        const reserved = getReservedDetails(item.docId);
+                                        const available = Math.max(0, getAvailableForProduct(item.docId, item.quantity));
+                                        const detailStr = reserved.details.map((d) => `pestaña ${d.tabId}: ${d.qty}`).join(', ');
+
                                         return (
                                             <div className="cart-row" key={item.docId}>
                                                 <div className="cart-cell product" data-label="Producto">
-                                                    {/* Thumbnail that opens viewer when clicked */}
                                                     {(item.thumbnailWebp || item.thumbnail || item.image) && (
                                                         <button
                                                             type="button"
                                                             className="cart-thumb-btn"
-                                                            onClick={(e) => { e.stopPropagation(); const src = item.thumbnailWebp || item.thumbnail || item.image; setViewerSrc(src); setViewerOpen(true); }}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setViewerSrc(item.thumbnailWebp || item.thumbnail || item.image);
+                                                                setViewerOpen(true);
+                                                            }}
                                                             aria-label={`Ver imagen de ${item.name}`}
                                                         >
                                                             <img className="cart-thumb" src={item.thumbnailWebp || item.thumbnail || item.image} alt={item.name} />
                                                         </button>
                                                     )}
-                                                    <span className="cart-name">{item.name}</span>
-                                                    {item.customPrice && (
-                                                        <small style={{ color: 'var(--c-accent)' }}>
-                                                            Precio personalizado
-                                                        </small>
-                                                    )}
+                                                    <div className="cart-product-text">
+                                                        <span className="cart-name">{item.name}</span>
+                                                        {item.customPrice && (
+                                                            <small style={{ color: 'var(--c-accent)' }}>Precio personalizado</small>
+                                                        )}
+                                                    </div>
                                                 </div>
+
                                                 <div className="cart-cell price" data-label="Precio">
                                                     <div className="unit-price-row">
                                                         <label className="unit-price-editor">
@@ -1657,24 +1522,21 @@ function Cashier({ user }) {
                                                                 type="text"
                                                                 inputMode="decimal"
                                                                 pattern="[0-9.,]*"
-                                                                value={priceEditMap[item.docId] ?? (
-                                                                    (item.priceUsdAdjusted !== undefined && item.priceUsdAdjusted !== null)
-                                                                        ? String(item.priceUsdAdjusted)
-                                                                        : (Number.isFinite(item.price) ? String(calculateAmounts(item.price, appSettings.dolarBCV, appSettings.dolarParalelo).usdAdjusted) : '')
-                                                                )}
-                                                                onChange={(e) => {
-                                                                    // permitir edición libre: sólo actualiza el mapa temporal
-                                                                    setPriceEditMap(prev => ({ ...prev, [item.docId]: e.target.value }));
-                                                                }}
+                                                                value={
+                                                                    priceEditMap[priceKey] ??
+                                                                    String(to2(unitCalc.usdAdjusted))
+                                                                }
+                                                                onChange={(e) =>
+                                                                    setPriceEditMap((prev) => ({ ...prev, [priceKey]: e.target.value }))
+                                                                }
                                                                 onBlur={() => commitPriceEdit(item.docId)}
                                                                 onKeyDown={(e) => {
                                                                     if (e.key === 'Enter') {
-                                                                        e.currentTarget.blur(); // disparará onBlur -> commit
+                                                                        e.currentTarget.blur();
                                                                     } else if (e.key === 'Escape') {
-                                                                        // cancelar edición
-                                                                        setPriceEditMap(prev => {
+                                                                        setPriceEditMap((prev) => {
                                                                             const next = { ...prev };
-                                                                            delete next[item.docId];
+                                                                            delete next[priceKey];
                                                                             return next;
                                                                         });
                                                                     }
@@ -1688,276 +1550,536 @@ function Cashier({ user }) {
                                                                     className="reset-price-btn"
                                                                     onClick={() => resetUnitPrice(item.docId)}
                                                                     title="Restaurar precio original"
-                                                                >↺</button>
+                                                                >
+                                                                    ↺
+                                                                </button>
                                                             )}
                                                         </label>
                                                     </div>
-
-                                                    {/* Equivalencia en bolívares del precio unitario */}
-                                                    <small className="price-bs-hint">
-                                                        {formatBs(calculateAmounts(item.price, appSettings.dolarBCV, appSettings.dolarParalelo).bs)}
-                                                    </small>
+                                                    <small className="price-bs-hint">{formatBs(unitPriceBsRounded)}</small>
                                                 </div>
+
                                                 <div className="cart-cell quantity" data-label="Cant.">
-                                                    <div
-                                                        className="qty-control"
-                                                        role="group"
-                                                        aria-label={`Cantidad de ${item.name}`}
-                                                    >
-                                                        {/* Use SVG-based buttons to avoid font-size layout issues */}
+                                                    <div className="qty-control" role="group" aria-label={`Cantidad de ${item.name}`}>
                                                         <QtyButton
                                                             variant="minus"
                                                             onClick={() => decrementQuantity(item.docId)}
                                                             ariaLabel={`Restar 1 a ${item.name}`}
                                                             disabled={item.quantity <= 1}
                                                         />
-                                                        <span className="qty-number" aria-live="polite">{item.quantity}</span>
+                                                        <input
+                                                            type="text"
+                                                            inputMode="numeric"
+                                                            className="qty-direct-input"
+                                                            aria-label={`Cantidad directa de ${item.name}`}
+                                                            value={qtyEditMap[qtyKey] ?? String(item.quantity)}
+                                                            onChange={(e) => {
+                                                                const digits = e.target.value.replace(/[^\d]/g, '');
+                                                                setQtyEditMap((prev) => ({ ...prev, [qtyKey]: digits }));
+                                                            }}
+                                                            onFocus={(e) => e.target.select()}
+                                                            onBlur={() => commitQtyEdit(item.docId)}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter') e.currentTarget.blur();
+                                                                else if (e.key === 'Escape') {
+                                                                    setQtyEditMap((prev) => {
+                                                                        const next = { ...prev };
+                                                                        delete next[qtyKey];
+                                                                        return next;
+                                                                    });
+                                                                    e.currentTarget.blur();
+                                                                }
+                                                            }}
+                                                        />
                                                         <QtyButton
                                                             variant="plus"
                                                             onClick={() => incrementQuantity(item.docId)}
                                                             ariaLabel={`Sumar 1 a ${item.name}`}
-                                                            disabled={getAvailableForProduct(item.docId, item.quantity) <= 0}
+                                                            disabled={available <= 0}
                                                         />
                                                     </div>
-                                                    {(() => {
-                                                        const reserved = getReservedDetails(item.docId);
-                                                        const available = Math.max(0, getAvailableForProduct(item.docId, item.quantity));
-                                                        // detalle en formato "pestaña X: N"
-                                                        const detailParts = reserved.details.map(d => `pestaña ${d.tabId}: ${d.qty}`);
-                                                        const detailStr = detailParts.join(', ');
-                                                        return (
-                                                            <small className="stock-hint">
-                                                                <strong>Stock: {available}</strong>
-                                                                {reserved.total > 0 && (
-                                                                    <>
-                                                                        <br />
-                                                                        <span className="stock-reserved">
-                                                                            Reservado en otras pestañas: {reserved.total}
-                                                                            {detailStr ? ` — (${detailStr})` : ''}
-                                                                        </span>
-                                                                    </>
-                                                                )}
-                                                            </small>
-                                                        );
-                                                    })()}
+                                                    <small className="stock-hint">
+                                                        <strong>Stock: {available}</strong>
+                                                        {reserved.total > 0 && (
+                                                            <>
+                                                                <br />
+                                                                <span className="stock-reserved">
+                                                                    Otras pestañas: {reserved.total} ({detailStr})
+                                                                </span>
+                                                            </>
+                                                        )}
+                                                        {reserved.pendingQty > 0 && (
+                                                            <>
+                                                                <br />
+                                                                <span className="stock-reserved stock-pending-tag">
+                                                                    En cola offline: {reserved.pendingQty}
+                                                                </span>
+                                                            </>
+                                                        )}
+                                                    </small>
                                                 </div>
+
                                                 <div className="cart-cell subtotal" data-label="Subtotal">
                                                     <span>{formatBs(subtotalBsRounded)}</span>
-                                                    <small>≈ {formatUSD(sub.usdAdjusted)}</small>
+                                                    <small>≈ {formatUSD(subtotalUsdDisplay)}</small>
                                                 </div>
+
                                                 <div className="cart-cell remove">
                                                     <button
+                                                        type="button"
                                                         onClick={() => handleRemoveProductFromCart(item.docId)}
                                                         className="remove-btn"
                                                         aria-label={`Eliminar ${item.name}`}
-                                                    >&times;</button>
+                                                    >
+                                                        &times;
+                                                    </button>
                                                 </div>
                                             </div>
                                         );
                                     })}
                                 </div>
+
+                                {/* Nuevo bloque de Totales y Descuento flexible */}
                                 {cart.length > 0 && (
-                                    <div className="cart-footer">
-                                        <div className="totals-block">
-                                            <div className="totals-line">
-                                                <span>Total</span>
-                                                <strong>{formatBs(totals.bs)}</strong>
+                                    <div className="cart-footer totals-card">
+                                        <div className="totals-hero">
+                                            <div className="totals-main-col">
+                                                <span className="totals-eyebrow">Total a cobrar</span>
+                                                <div className="totals-bs-big">{formatBs(totals.bs)}</div>
+                                                {totals.discountBs > 0 && (
+                                                    <div className="totals-discount-note">
+                                                        Antes {formatBs(totals.subtotalBs)} · Descuento -{totals.discountPercent}% (-{formatBs(totals.discountBs)})
+                                                    </div>
+                                                )}
                                             </div>
-                                            <div className="totals-line alt">≈ {formatUSD(totals.usdAdjusted)}</div>
-                                            <div className="totals-line alt">
-                                                Mixto: ${totals.usdInt} y {formatBs(totals.bsDecimals)}
+
+                                            <div className="totals-equivalents">
+                                                <div className="totals-eq-box">
+                                                    <span>USD (BCV)</span>
+                                                    <strong>{formatUSD(totals.usdAdjusted)}</strong>
+                                                </div>
+                                                <div className="totals-eq-box highlight">
+                                                    <span>Billetes + Bs</span>
+                                                    <strong>{formatSplitUsdBs(totals.usdInt, totals.bsDecimals)}</strong>
+                                                </div>
+                                                <div className="totals-eq-box subtle" title="Precio base en divisa antes del ajuste BCV (referencia interna para descuentos)">
+                                                    <span>Ref. base divisa</span>
+                                                    <strong>{formatUSD(totals.baseUsd)}</strong>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Descuento flexible opcional (útil al recibir divisa en ventas medianas/grandes) */}
+                                        <div className="discount-bar">
+                                            <span className="discount-label">Descuento opcional:</span>
+                                            <div className="discount-chips">
+                                                {QUICK_DISCOUNTS.map((pct) => (
+                                                    <button
+                                                        key={pct}
+                                                        type="button"
+                                                        className={`discount-chip${activeDiscountPercent === pct ? ' is-active' : ''}`}
+                                                        onClick={() => {
+                                                            setCustomDiscountInput('');
+                                                            updateActiveTab({ discountPercent: pct });
+                                                        }}
+                                                    >
+                                                        {pct === 0 ? 'Sin desc.' : `-${pct}%`}
+                                                    </button>
+                                                ))}
+                                                <label className="discount-custom">
+                                                    <input
+                                                        type="text"
+                                                        inputMode="decimal"
+                                                        placeholder="Otro"
+                                                        value={customDiscountInput}
+                                                        onChange={(e) => {
+                                                            const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                                                            setCustomDiscountInput(raw);
+                                                            const val = parseFloat(raw.replace(',', '.'));
+                                                            if (raw === '') {
+                                                                updateActiveTab({ discountPercent: 0 });
+                                                            } else if (Number.isFinite(val)) {
+                                                                updateActiveTab({ discountPercent: Math.min(50, Math.max(0, val)) });
+                                                            }
+                                                        }}
+                                                    />
+                                                    <span>%</span>
+                                                </label>
                                             </div>
                                         </div>
                                     </div>
                                 )}
                             </figure>
 
-                            {/* NUEVO: Formulario de cliente y método de pago */}
-                            <section className="customer-form grid-form" aria-label="Datos del cliente y pago">
-                                <div className="group">
-                                    <h3>Cliente</h3>
-                                    <div className="fields">
-                                        <label>
-                                            <span>Nombre</span>
-                                            <input
-                                                type="text"
-                                                placeholder="Juan Pérez"
-                                                value={activeCustomer.name}
-                                                onChange={(e) => {
-                                                    const v = e.target.value;
-                                                    // typing in name clears the panel filter and sets source to name
-                                                    setCustomersFilter('');
-                                                    setFilterSource('name');
-                                                    setActiveTabCustomer(p => ({ ...p, name: v }));
-                                                }}
-                                                autoComplete="name"
-                                            />
-                                        </label>
-                                        <label>
-                                            <span>Teléfono</span>
-                                            <input
-                                                type="tel"
-                                                placeholder="0412-1234567"
-                                                value={activeCustomer.phone}
-                                                onChange={(e) => setActiveTabCustomer(p => ({ ...p, phone: e.target.value }))}
-                                                inputMode="tel"
-                                                autoComplete="tel"
-                                            />
-                                        </label>
-                                        <label>
-                                            <span>Cédula</span>
-                                            <input
-                                                type="text"
-                                                placeholder="V-12345678"
-                                                value={activeCustomer.id}
-                                                onChange={(e) => {
-                                                    const v = e.target.value;
-                                                    // typing in cedula clears the panel filter and sets source to id
-                                                    setCustomersFilter('');
-                                                    setFilterSource('id');
-                                                    setActiveTabCustomer(p => ({ ...p, id: v }));
-                                                }}
-                                            />
-                                        </label>
-                                        {/* Sugerencias debajo de cédula/nombre */}
-                                        {/* suggestion dropdown anchored to focused input */}
-                                        {/* no inline suggestions here; use customers panel below */}
-                                        <label className="span-2">
-                                            <span>Dirección</span>
-                                            <input
-                                                type="text"
-                                                placeholder="Calle, sector, ciudad"
-                                                value={activeCustomer.address}
-                                                onChange={(e) => setActiveTabCustomer(p => ({ ...p, address: e.target.value }))}
-                                                autoComplete="street-address"
-                                            />
-                                        </label>
-                                        <label className="span-2">
-                                            <span>Notas</span>
-                                            <textarea
-                                                placeholder="Observaciones, referencias..."
-                                                value={activeCustomer.notes}
-                                                onChange={(e) => setActiveTabCustomer(p => ({ ...p, notes: e.target.value }))}
-                                            />
-                                        </label>
-                                    </div>
-                                </div>
-                                <div className="group payment" aria-label="Pago">
-                                    <h3>Pago</h3>
-                                    <div className="payment-fields">
-                                        <label className="method-select">
-                                            <span>Método</span>
-                                            <select
-                                                value={activePaymentMethod}
-                                                onChange={(e) => setActiveTabPaymentMethod(e.target.value)}
-                                            >
-                                                <option value="">Selecciona...</option>
-                                                <option value="punto">Punto</option>
-                                                <option value="pago_movil">Pago móvil</option>
-                                                <option value="divisa">Divisa</option>
-                                                <option value="efectivo">Efectivo</option>
-                                            </select>
-                                        </label>
-                                        {cart.length > 0 && (
-                                            <>
-                                                {!retryRef.current.running ? (
-                                                    <button
-                                                        className="confirm-btn"
-                                                        onClick={confirmSaleWithCedulaCheck}
-                                                        disabled={isProcessingSale || !activePaymentMethod}
-                                                        aria-busy={isProcessingSale}
-                                                        aria-disabled={isProcessingSale || !activePaymentMethod}
-                                                        title={!activePaymentMethod ? 'Seleccione un método de pago para habilitar este botón' : ''}
-                                                    >
-                                                        {isProcessingSale ? 'Procesando...' : 'Confirmar Venta'}
-                                                    </button>
-                                                ) : (
-                                                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                                                        <button className="confirm-btn" onClick={handleManualRetry} disabled={isProcessingSale} aria-busy={isProcessingSale}>{isProcessingSale ? 'Procesando...' : 'Reintentar ahora'}</button>
-                                                    </div>
-                                                )}
-                                            </>
-                                        )}
-                                    </div>
-                                </div>
-                            </section>
-                            {/* Nuevo panel: lista de clientes */}
-                            <section className="customers-panel" aria-label="Lista de clientes">
-                                <div className="customers-panel-inner">
-                                    <div className="customers-panel-header">
-                                        <h4>Clientes</h4>
+                            {/* Panel de Pago, Referencia y Calculadora de Vuelto (sin cédula ni libreta masiva) */}
+                            <section className="checkout-panel" aria-label="Pago y cambio">
+                                <div className="checkout-grid">
+                                    {/* Columna 1: Método de pago + Referencia/Notas */}
+                                    <div className="checkout-card">
+                                        <h3>Método de pago</h3>
+                                        <div className="payment-method-chips" role="radiogroup" aria-label="Método de pago">
+                                            {PAYMENT_METHODS.map((pm) => (
+                                                <button
+                                                    key={pm.id}
+                                                    type="button"
+                                                    role="radio"
+                                                    aria-checked={activePaymentMethod === pm.id}
+                                                    className={`pm-chip${activePaymentMethod === pm.id ? ' is-selected' : ''}${pm.id === 'debt' ? ' is-debt-chip' : ''}`}
+                                                    onClick={() => handleSelectPaymentMethod(pm.id)}
+                                                >
+                                                    {pm.label}
+                                                </button>
+                                            ))}
+                                        </div>
 
-                                        <div className='input-container'>
-                                            <input
-                                                type="search"
-                                                placeholder="Filtrar por nombre..."
-                                                value={customersFilter}
-                                                onChange={(e) => { setCustomersFilter(e.target.value); setFilterSource('panel'); }}
-                                                aria-label="Filtrar clientes por nombre"
+                                        {activePaymentMethod === 'mixto' && (
+                                            <MultiPaymentEditor
+                                                lines={activePaymentLines}
+                                                onChange={(nextLines) => updateActiveTab({ paymentLines: nextLines })}
+                                                totalBs={totals.bs}
+                                                bcvRate={appSettings.dolarBCV}
+                                                allowPartial={false}
+                                                title="Pagar en partes (2 o más métodos)"
                                             />
-                                            {customersFilter && (
-                                            // botón para limpiar el filtro 
+                                        )}
+
+                                        {activePaymentMethod === 'debt' && (
+                                            <div className="debt-checkout-box">
+                                                <div className="debt-checkout-heading">
+                                                    <strong>Datos de la deuda</strong>
+                                                    <small>
+                                                        Se descontará el stock y el saldo ({formatUSD(totals.usdAdjusted)} · {formatBs(totals.bs)}) se actualizará automáticamente si cambia la tasa del día.
+                                                    </small>
+                                                </div>
+
+                                                <div className="debt-checkout-grid">
+                                                    <label>
+                                                        <span>Cliente / Deudor *</span>
+                                                        <input
+                                                            type="text"
+                                                            list="existing-debtors-datalist"
+                                                            placeholder="Nombre del cliente"
+                                                            value={activeDebtInfo.customerName ?? ''}
+                                                            onChange={(e) => {
+                                                                const val = e.target.value;
+                                                                const match = existingDebtorNames.find((d) => d.name.toLowerCase() === val.trim().toLowerCase());
+                                                                updateActiveTab((t) => ({
+                                                                    ...t,
+                                                                    debtInfo: {
+                                                                        ...(t.debtInfo || createEmptyDebtInfo()),
+                                                                        customerName: val,
+                                                                        customerPhone: match?.phone && !t.debtInfo?.customerPhone ? match.phone : (t.debtInfo?.customerPhone || ''),
+                                                                    },
+                                                                }));
+                                                            }}
+                                                        />
+                                                        <datalist id="existing-debtors-datalist">
+                                                            {existingDebtorNames.map((d) => (
+                                                                <option key={d.name} value={d.name} />
+                                                            ))}
+                                                        </datalist>
+                                                    </label>
+
+                                                    <label>
+                                                        <span>Recibido / Autorizado por *</span>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="¿Quién anota la deuda?"
+                                                            value={activeDebtInfo.receivedBy ?? ''}
+                                                            onChange={(e) =>
+                                                                updateActiveTab((t) => ({
+                                                                    ...t,
+                                                                    debtInfo: { ...(t.debtInfo || createEmptyDebtInfo()), receivedBy: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </label>
+
+                                                    <label>
+                                                        <span>Teléfono (opcional)</span>
+                                                        <input
+                                                            type="tel"
+                                                            inputMode="tel"
+                                                            placeholder="0412-1234567"
+                                                            value={activeDebtInfo.customerPhone ?? ''}
+                                                            onChange={(e) =>
+                                                                updateActiveTab((t) => ({
+                                                                    ...t,
+                                                                    debtInfo: { ...(t.debtInfo || createEmptyDebtInfo()), customerPhone: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </label>
+
+                                                    <label>
+                                                        <span>Acuerdo / Fecha (opcional)</span>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Ej. Paga el viernes"
+                                                            value={activeDebtInfo.dueNote ?? ''}
+                                                            onChange={(e) =>
+                                                                updateActiveTab((t) => ({
+                                                                    ...t,
+                                                                    debtInfo: { ...(t.debtInfo || createEmptyDebtInfo()), dueNote: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </label>
+                                                </div>
+
+                                                <MultiPaymentEditor
+                                                    lines={activePaymentLines}
+                                                    onChange={(nextLines) => updateActiveTab({ paymentLines: nextLines })}
+                                                    totalBs={totals.bs}
+                                                    bcvRate={appSettings.dolarBCV}
+                                                    allowPartial={true}
+                                                    title="Abono inicial hoy (opcional — deja en 0 si fía todo)"
+                                                />
+                                            </div>
+                                        )}
+
+                                        {activePaymentMethod !== 'mixto' && activePaymentMethod !== 'debt' && (
+                                            <div className="checkout-notes-grid">
+                                                <label>
+                                                    <span>Ref. / Código (Pago móvil, Punto…)</span>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Ej. 1234"
+                                                        value={activePaymentRef ?? ''}
+                                                        onChange={(e) => updateActiveTab({ paymentRef: e.target.value })}
+                                                        autoComplete="off"
+                                                    />
+                                                </label>
+                                                <label>
+                                                    <span>Notas de la venta</span>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Observación rápida (opcional)"
+                                                        value={activeNotes ?? ''}
+                                                        onChange={(e) => updateActiveTab({ notes: e.target.value })}
+                                                        autoComplete="off"
+                                                    />
+                                                </label>
+                                            </div>
+                                        )}
+
+                                        {(activePaymentMethod === 'mixto' || activePaymentMethod === 'debt') && (
+                                            <label>
+                                                <span>Notas generales (opcional)</span>
+                                                <input
+                                                    type="text"
+                                                    placeholder="Observación rápida"
+                                                    value={activeNotes ?? ''}
+                                                    onChange={(e) => updateActiveTab({ notes: e.target.value })}
+                                                    autoComplete="off"
+                                                />
+                                            </label>
+                                        )}
+
+                                        {/* Datos de cliente opcionales (colapsados por defecto) */}
+                                        <div className="optional-customer-wrap">
                                             <button
                                                 type="button"
-                                                onClick={handleClear}
-                                                className="btn btn-outline search-clear-btn"
-                                                aria-label="Limpiar búsqueda"
+                                                className="optional-customer-toggle"
+                                                onClick={() => setShowCustomerFields((v) => !v)}
+                                                aria-expanded={showCustomerFields || hasAnyCustomerInfo}
                                             >
-                                                {/* Ícono SVG simple para la X */}
-                                                <svg
-                                                    xmlns="http://www.w3.org/2000/svg"
-                                                    width="20"
-                                                    height="20"
-                                                    viewBox="0 0 24 24"
-                                                    fill="none"
-                                                    stroke="currentColor"
-                                                    strokeWidth="2"
-                                                    strokeLinecap="round"
-                                                    strokeLinejoin="round"
-                                                >
-                                                    <line x1="18" y1="6" x2="6" y2="18"></line>
-                                                    <line x1="6" y1="6" x2="18" y2="18"></line>
-                                                </svg>
+                                                <span>
+                                                    {showCustomerFields || hasAnyCustomerInfo ? '−' : '+'} Datos del cliente (opcional)
+                                                    {hasAnyCustomerInfo && !showCustomerFields ? ` · ${activeCustomer.name || activeCustomer.phone}` : ''}
+                                                </span>
                                             </button>
+
+                                            {(showCustomerFields || hasAnyCustomerInfo) && (
+                                                <div className="optional-customer-fields">
+                                                    <label>
+                                                        <span>Nombre</span>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Nombre del cliente"
+                                                            value={activeCustomer.name ?? ''}
+                                                            onChange={(e) =>
+                                                                updateActiveTab((t) => ({
+                                                                    ...t,
+                                                                    customer: { ...t.customer, name: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </label>
+                                                    <label>
+                                                        <span>Teléfono</span>
+                                                        <input
+                                                            type="tel"
+                                                            inputMode="tel"
+                                                            placeholder="0412-1234567"
+                                                            value={activeCustomer.phone ?? ''}
+                                                            onChange={(e) =>
+                                                                updateActiveTab((t) => ({
+                                                                    ...t,
+                                                                    customer: { ...t.customer, phone: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </label>
+                                                    <label className="span-2">
+                                                        <span>Dirección</span>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Dirección o referencia"
+                                                            value={activeCustomer.address ?? ''}
+                                                            onChange={(e) =>
+                                                                updateActiveTab((t) => ({
+                                                                    ...t,
+                                                                    customer: { ...t.customer, address: e.target.value },
+                                                                }))
+                                                            }
+                                                        />
+                                                    </label>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* Columna 2: Calculadora de Vuelto ($ billetes + Bs) + Confirmar Venta */}
+                                    <div className="checkout-card change-card">
+                                        <div className="change-card-header">
+                                            <div>
+                                                <h3>Calculadora de pago / vuelto</h3>
+                                                {appSettings.dolarBCV > 0 && (
+                                                    <small className="change-rate-tag">
+                                                        Tasa BCV: {appSettings.dolarBCV.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.
+                                                    </small>
+                                                )}
+                                            </div>
+                                            {(activeTenderUsd || activeTenderBs) && (
+                                                <button
+                                                    type="button"
+                                                    className="change-clear-btn"
+                                                    onClick={() => updateActiveTab({ tenderUsd: '', tenderBs: '' })}
+                                                >
+                                                    Limpiar
+                                                </button>
                                             )}
                                         </div>
 
-                                    </div>
-                                    <div
-                                        className="customers-list"
-                                        role="list"
-                                        ref={customersListContainerRef}
-                                        tabIndex={0}
-                                        onKeyDown={handleCustomersListKeyDown}
-                                        aria-label="Lista de clientes filtrados"
-                                    >
-                                        {filteredCustomers.map((c, idx) => {
-                                            const ced = String(c.cedula || c.id || '').toUpperCase();
-                                            const isSelected = selectedCustomerCedula && selectedCustomerCedula === ced;
-                                            const isActive = panelActiveIndex === idx;
-                                            return (
-                                                <button
-                                                    key={ced || idx}
-                                                    type="button"
-                                                    data-index={idx}
-                                                    tabIndex={isActive ? 0 : -1}
-                                                    className={`customers-list-item${isSelected ? ' selected' : ''}`}
-                                                    onClick={() => {
-                                                        // clicking a panel item sets filter source to 'panel' and selects
-                                                        setFilterSource('panel');
-                                                        setSelectedCustomerCedula(ced);
-                                                        selectCustomerSuggestion(c);
-                                                        setPanelActiveIndex(idx);
-                                                    }}
-                                                    onMouseMove={() => setPanelActiveIndex(idx)}
-                                                    role="listitem"
-                                                    aria-selected={isSelected}
-                                                >
-                                                    <div className="cli-top"><strong>{c.name}</strong><span className="cli-ced">{ced}</span></div>
-                                                    <div className="cli-bottom">{c.phone ? `${c.phone} · ` : ''}{c.address || ''}</div>
-                                                </button>
-                                            );
-                                        })}
+                                        <div className="change-inputs">
+                                            <label>
+                                                <span>Cliente entrega ($)</span>
+                                                <div className="currency-input-wrap">
+                                                    <span className="prefix">$</span>
+                                                    <input
+                                                        type="text"
+                                                        inputMode="decimal"
+                                                        placeholder="0"
+                                                        value={activeTenderUsd ?? ''}
+                                                        onChange={(e) => {
+                                                            const clean = e.target.value.replace(/[^0-9.,]/g, '');
+                                                            updateActiveTab({ tenderUsd: clean });
+                                                        }}
+                                                    />
+                                                </div>
+                                            </label>
+                                            <label>
+                                                <span>Cliente entrega (Bs.)</span>
+                                                <div className="currency-input-wrap">
+                                                    <input
+                                                        type="text"
+                                                        inputMode="decimal"
+                                                        placeholder="0"
+                                                        value={activeTenderBs ?? ''}
+                                                        onChange={(e) => {
+                                                            const clean = e.target.value.replace(/[^0-9.,]/g, '');
+                                                            updateActiveTab({ tenderBs: clean });
+                                                        }}
+                                                    />
+                                                    <span className="suffix">Bs.</span>
+                                                </div>
+                                            </label>
+                                        </div>
+
+                                        {cart.length > 0 && changeInfo.hasInput && (
+                                            <div className={`change-result is-${changeInfo.status}`}>
+                                                {changeInfo.status === 'exact' && (
+                                                    <div className="change-result-main">
+                                                        <span>Pago exacto</span>
+                                                        <strong>0 Bs. ✓</strong>
+                                                    </div>
+                                                )}
+
+                                                {changeInfo.status === 'remaining' && (
+                                                    <>
+                                                        <div className="change-result-main">
+                                                            <span>Falta por cobrar</span>
+                                                            <strong>{formatBs(changeInfo.remainingBs)}</strong>
+                                                        </div>
+                                                        <div className="change-result-sub">
+                                                            En billetes + Bs:{' '}
+                                                            <strong>{formatSplitUsdBs(changeInfo.remainingUsdInt, changeInfo.remainingBsRest)}</strong>
+                                                            {' '}({formatUSD(changeInfo.remainingUsdExact)})
+                                                        </div>
+                                                        <div className="change-result-math">
+                                                            Total {formatBs(totals.bs)} − Entregado {formatBs(changeInfo.paidTotalBs)} = {formatBs(changeInfo.remainingBs)}
+                                                            {changeInfo.remainingUsdInt > 0 && ` ($${changeInfo.remainingUsdInt} = ${formatBs(changeInfo.remainingUsdIntBs)})`}
+                                                        </div>
+                                                    </>
+                                                )}
+
+                                                {changeInfo.status === 'change' && (
+                                                    <>
+                                                        <div className="change-result-main">
+                                                            <span>Vuelto a entregar</span>
+                                                            <strong>{formatSplitUsdBs(changeInfo.changeUsdInt, changeInfo.changeBsRest)}</strong>
+                                                        </div>
+                                                        <div className="change-result-sub">
+                                                            Todo en Bs: <strong>{formatBs(changeInfo.changeBs)}</strong>
+                                                            {' '}({formatUSD(changeInfo.changeUsdExact)})
+                                                        </div>
+                                                        <div className="change-result-math">
+                                                            Entregado {formatBs(changeInfo.paidTotalBs)} − Total {formatBs(totals.bs)} = {formatBs(changeInfo.changeBs)}
+                                                            {changeInfo.changeUsdInt > 0 && ` ($${changeInfo.changeUsdInt} = ${formatBs(changeInfo.changeUsdIntBs)} + ${formatBs(changeInfo.changeBsRest)})`}
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {cart.length > 0 && !changeInfo.hasInput && (
+                                            <div className="change-hint">
+                                                Escribe cuánto entrega el cliente en billetes <strong>$</strong> o en <strong>Bs.</strong> para ver el vuelto exacto sin centavos.
+                                            </div>
+                                        )}
+
+                                        <div className="confirm-action-area">
+                                            <button
+                                                type="button"
+                                                className={`confirm-btn confirm-btn-full${activePaymentMethod === 'debt' ? ' is-debt-confirm' : ''}`}
+                                                onClick={handleConfirmSale}
+                                                disabled={
+                                                    cart.length === 0 ||
+                                                    isProcessingSale ||
+                                                    !activePaymentMethod ||
+                                                    (activePaymentMethod === 'mixto' && !multiPaySummary.isCovered)
+                                                }
+                                                aria-busy={isProcessingSale}
+                                                title={!activePaymentMethod ? 'Selecciona un método de pago para confirmar' : ''}
+                                            >
+                                                {isProcessingSale
+                                                    ? 'Procesando…'
+                                                    : cart.length === 0
+                                                        ? 'Añade productos para vender'
+                                                        : !activePaymentMethod
+                                                            ? 'Selecciona método de pago'
+                                                            : activePaymentMethod === 'debt'
+                                                                ? (multiPaySummary.paidBs > 0
+                                                                    ? `Registrar Deuda (Abona ${formatBs(multiPaySummary.paidBs)})`
+                                                                    : `Registrar Deuda (${formatBs(totals.bs)})`)
+                                                                : activePaymentMethod === 'mixto' && !multiPaySummary.isCovered
+                                                                    ? `Faltan ${formatBs(multiPaySummary.remainingBs)} por cubrir`
+                                                                    : !isOnline
+                                                                        ? `Guardar venta offline (${formatBs(totals.bs)})`
+                                                                        : `Confirmar Venta (${formatBs(totals.bs)})`}
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             </section>
@@ -1965,28 +2087,113 @@ function Cashier({ user }) {
                     )}
                 </article>
             </section>
-            {/* Cedula confirmation modal */}
-            {showCedulaConfirm && (
-                <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cedula-modal-title">
+
+            {/* Confirmar vaciar pestaña */}
+            {showClearCartConfirm && (
+                <div className="modal-backdrop" role="dialog" aria-modal="true" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowClearCartConfirm(false); }}>
                     <div className="modal-card">
-                        <h3 id="cedula-modal-title">Atención: cédula no proporcionada</h3>
-                        <p>
-                            No ha indicado la cédula del cliente. Si no añade la cédula, los datos del cliente
-                            no se guardarán en la libreta de clientes. ¿Desea continuar con la venta sin guardar
-                            la cédula del cliente?
-                        </p>
+                        <h3>¿Vaciar pestaña {activeTabId}?</h3>
+                        <p>Se quitarán los productos y datos cargados en esta pestaña. Las demás pestañas no se verán afectadas.</p>
                         <div className="modal-actions">
-                            <button className="outline secondary" onClick={() => setShowCedulaConfirm(false)}>Cancelar</button>
-                            <button className="confirm-btn" onClick={handleProceedWithoutCedula}>Continuar y ejecutar venta</button>
+                            <button type="button" className="outline secondary" onClick={() => setShowClearCartConfirm(false)}>Cancelar</button>
+                            <button
+                                type="button"
+                                className="confirm-btn danger-confirm-btn"
+                                onClick={() => {
+                                    updateTabById(activeTabId, () => createEmptyTab(activeTabId));
+                                    setShowClearCartConfirm(false);
+                                    showNotification(`Pestaña ${activeTabId} vaciada.`, 'info', 2500);
+                                }}
+                            >
+                                Sí, vaciar
+                            </button>
                         </div>
                     </div>
                 </div>
             )}
 
-            {/* 2. Reemplaza el botón HTML por el componente AddProductButton */}
-            <AddProductButton onClick={() => setIsModalOpen(true)} />
+            {/* Resumen de ventas de hoy */}
+            {showTodayModal && (
+                <div className="modal-backdrop" role="dialog" aria-modal="true" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowTodayModal(false); }}>
+                    <div className="modal-card today-modal-card">
+                        <div className="today-modal-header">
+                            <div>
+                                <h3>Resumen de Hoy</h3>
+                                <p>
+                                    {new Date().toLocaleDateString('es-VE', { weekday: 'long', day: '2-digit', month: 'long' })}
+                                    {todaySummary.pendingTodayCount > 0 && ` · incluye ${todaySummary.pendingTodayCount} pendiente(s) local`}
+                                </p>
+                            </div>
+                            <button type="button" className="today-close-x" onClick={() => setShowTodayModal(false)} aria-label="Cerrar">×</button>
+                        </div>
 
-            {/* import button removed (was used once) */}
+                        {todayLoading ? (
+                            <p style={{ margin: '1rem 0' }}>Cargando ventas de hoy…</p>
+                        ) : (
+                            <>
+                                {todayError && <p className="today-warning">{todayError}</p>}
+                                <div className="today-kpis">
+                                    <div className="today-kpi">
+                                        <span>Ventas</span>
+                                        <strong>{todaySummary.salesCount}</strong>
+                                    </div>
+                                    <div className="today-kpi">
+                                        <span>Ítems</span>
+                                        <strong>{todaySummary.totalItems}</strong>
+                                    </div>
+                                    <div className="today-kpi">
+                                        <span>Total Bs</span>
+                                        <strong>{formatBs(todaySummary.totalBs)}</strong>
+                                    </div>
+                                    <div className="today-kpi">
+                                        <span>Total USD (BCV)</span>
+                                        <strong>{formatUSD(todaySummary.totalUsd)}</strong>
+                                    </div>
+                                </div>
+
+                                <div className="today-breakdown">
+                                    <h4>Por método de pago (dinero ingresado hoy)</h4>
+                                    {(todaySummary.debtSalesCount > 0 || todaySummary.debtPaymentsCount > 0) && (
+                                        <p className="today-debt-note">
+                                            {todaySummary.debtSalesCount > 0 && `${todaySummary.debtSalesCount} venta(s) a deuda hoy (suman 0 Bs. hasta cobrarse)`}
+                                            {todaySummary.debtSalesCount > 0 && todaySummary.debtPaymentsCount > 0 && ' · '}
+                                            {todaySummary.debtPaymentsCount > 0 && `${todaySummary.debtPaymentsCount} abono(s) de deuda incluidos arriba`}
+                                        </p>
+                                    )}
+                                    {Object.keys(todaySummary.byMethod).length === 0 ? (
+                                        <p className="today-empty">Aún no hay cobros registrados hoy.</p>
+                                    ) : (
+                                        <div className="today-method-list">
+                                            {Object.entries(todaySummary.byMethod).map(([method, data]) => {
+                                                const label = ALL_PAYMENT_LABELS[method] || method;
+                                                return (
+                                                    <div key={method} className="today-method-row">
+                                                        <div>
+                                                            <strong>{label}</strong>
+                                                            <small>{data.count} pago{data.count === 1 ? '' : 's'}</small>
+                                                        </div>
+                                                        <div className="today-method-amounts">
+                                                            <strong>{formatBs(data.bs)}</strong>
+                                                            <small>{formatUSD(data.usd)}</small>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+
+                        <div className="modal-actions" style={{ marginTop: '1rem' }}>
+                            <button type="button" className="outline secondary" onClick={() => setShowTodayModal(false)}>Cerrar</button>
+                            <button type="button" className="confirm-btn" onClick={openTodaySummary} disabled={todayLoading}>Actualizar</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <AddProductButton onClick={() => setIsModalOpen(true)} />
 
             <ProductSearchModal
                 isOpen={isModalOpen}
@@ -1998,10 +2205,8 @@ function Cashier({ user }) {
                 activeInventoryId={activeInventoryId}
                 onInventoryChange={handleInventoryChange}
                 appSettings={appSettings}
-                cart={cart} /* carrito de la pestaña activa */
-                reservedMap={reservedMap} /* reservado por otras pestañas */
-                // Inverted pref stored as `autoCloseAfterAdd` represents "Do NOT auto-close".
-                // We compute the effective autoClose boolean (true => modal will auto-close).
+                cart={cart}
+                reservedMap={reservedMap}
                 autoCloseAfterAdd={!prefDoNotAutoCloseAfterAdd}
                 useSmartSearch={prefUseSmartProductSearch}
                 onSmartSearchChange={updateSmartSearchPreference}
@@ -2010,7 +2215,7 @@ function Cashier({ user }) {
 
             {/* Preferences modal */}
             {showPreferences && (
-                <div className="modal-backdrop cashier-preferences-backdrop" role="dialog" aria-modal="true">
+                <div className="modal-backdrop cashier-preferences-backdrop" role="dialog" aria-modal="true" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowPreferences(false); }}>
                     <div className="modal-card cashier-preferences-card">
                         <div className="cashier-preferences-heading">
                             <span>Ventas</span>
@@ -2055,7 +2260,6 @@ function Cashier({ user }) {
                             <label className={`cashier-preference-row ${prefDoNotAutoCloseAfterAdd ? 'is-enabled' : ''}`}>
                                 <input
                                     type="checkbox"
-                                    // Checkbox now means "Do NOT auto-close after add" (inverted semantic)
                                     checked={!!prefDoNotAutoCloseAfterAdd}
                                     onChange={async (e) => {
                                         const v = !!e.target.checked;
@@ -2078,22 +2282,23 @@ function Cashier({ user }) {
                             </label>
                         </div>
                         <div className="cashier-preferences-actions">
-                            <button className="cashier-preferences-close" onClick={() => setShowPreferences(false)}>Cerrar</button>
+                            <button type="button" className="cashier-preferences-close" onClick={() => setShowPreferences(false)}>Cerrar</button>
                         </div>
                     </div>
                 </div>
             )}
 
-            {/* Inventory selection modal (shown when no local selection exists) */}
+            {/* Inventory selection modal */}
             {showInventorySelectModal && (
                 <div className="modal-backdrop" role="dialog" aria-modal="true">
                     <div className="modal-card">
                         <h3>Seleccionar Inventario</h3>
                         <p style={{ marginBottom: '1rem', color: '#666' }}>¿Qué inventario deseas usar en el cashier?</p>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1rem' }}>
-                            {inventories.map(inv => (
+                            {inventories.map((inv) => (
                                 <button
                                     key={inv.id}
+                                    type="button"
                                     className={activeInventoryId === inv.id ? 'primary' : 'outline secondary'}
                                     onClick={() => {
                                         setActiveInventoryId(inv.id);
@@ -2111,13 +2316,10 @@ function Cashier({ user }) {
                     </div>
                 </div>
             )}
-            {/* Image viewer for Cashier (portal-based) */}
-            <ImageViewerModal isOpen={viewerOpen} onClose={() => { setViewerOpen(false); setViewerSrc(null); }} src={viewerSrc} alt="Imagen" />
 
+            <ImageViewerModal isOpen={viewerOpen} onClose={() => { setViewerOpen(false); setViewerSrc(null); }} src={viewerSrc} alt="Imagen" />
         </>
     );
 }
-
-// Cedula confirmation modal (rendered inside the component via state)
 
 export default Cashier;

@@ -1325,3 +1325,42 @@
     grid-template-columns: 1fr;
   }
 }
+
+
+/* Botón +1 rápido por fila */
+.lps-quick-col {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.lps-quick-add-btn {
+  min-width: 2.6rem;
+  height: 2.3rem;
+  padding: 0 .65rem;
+  margin: 0;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--lps-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--lps-primary) 14%, transparent);
+  color: var(--lps-primary);
+  font-size: .85rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background var(--lps-transition), color var(--lps-transition), transform .1s ease;
+}
+
+.lps-quick-add-btn:hover:not(:disabled) {
+  background: var(--lps-primary);
+  color: #fff;
+}
+
+.lps-quick-add-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.lps-quick-add-btn:disabled {
+  opacity: .35;
+  cursor: not-allowed;
+}

@@ -87,7 +87,7 @@ function Root() {
   return (
     <HashRouter>
       {user ? (
-        <DataProvider>
+        <DataProvider user={user}>
           <App
             user={user}
             onLogout={handleLogout}

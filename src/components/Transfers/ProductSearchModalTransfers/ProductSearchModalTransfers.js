@@ -59,7 +59,21 @@ function ProductSearchModalTransfers({
     confirmingRef.current = false;
   }, [isOpen]);
   useEffect(() => { if (isOpen) { const t = setTimeout(() => inputRef.current?.focus(), 40); return () => clearTimeout(t); } }, [isOpen]);
-  useEffect(() => { if (!isOpen) return; const handler = (e) => e.key === 'Escape' && onClose(); window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler); }, [isOpen, onClose]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const handler = (e) => {
+      if (e.key !== 'Escape') return;
+      if (qtyDialog) {
+        setQtyDialog(null);
+        setQtyInputValue('');
+        requestAnimationFrame(() => inputRef.current?.focus());
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [isOpen, onClose, qtyDialog]);
 
   const activeInventory = useMemo(() => inventories.find(i => i.id === activeInventoryId), [inventories, activeInventoryId]);
   const inventoryProductMap = activeInventory?.products || null;
@@ -157,18 +171,19 @@ function ProductSearchModalTransfers({
     const { product, quantity, max } = qtyDialog; const chosen = quantity; if (chosen <= 0) { showModalNotice('Cantidad inválida.', 'error', 1800); confirmingRef.current = false; return; }
     if (Number.isFinite(max) && chosen > max) { showModalNotice('La cantidad excede el stock disponible en el inventario de origen.', 'error', 2000); confirmingRef.current = false; return; }
     
-    // Check if prices or quantities were edited
-    const priceEdited = editPrice !== '' && editPrice !== (product.price || '');
-    const costEdited = editCost !== '' && editCost !== (product.cost || '');
-    const originQtyEdited = originQtyOverride !== '' && originQtyOverride !== String(product.stock || '');
-    const destQtyEdited = destQtyOverride !== '' && destQtyOverride !== String(qtyDialog.destStock || '');
-    
+    // Check if prices or quantities were actually edited by the user
+    const priceEdited = editPrice !== '' && Number(editPrice) !== Number(product.price || 0);
+    const costEdited = editCost !== '' && Number(editCost) !== Number(product.cost || 0);
+    const originQtyEdited = originQtyOverride !== '' && Number(originQtyOverride) !== Number(qtyDialog.originalStock ?? product.stock ?? 0);
+    const destQtyEdited = destQtyOverride !== '' && Number(destQtyOverride) !== Number(qtyDialog.destStock ?? 0);
+
     const productUpdates = {};
     if (priceEdited) productUpdates.price = Number(editPrice);
     if (costEdited) productUpdates.cost = Number(editCost);
-    // Always send stock values for correct display calculation
-    productUpdates.originStock = Number(originQtyOverride || product.stock || 0);
-    productUpdates.destStock = Number(destQtyOverride || qtyDialog.destStock || 0);
+    // SOLO enviar overrides de stock si el usuario realmente modificó el valor base
+    // (evita pisar ventas hechas en Cashier mientras se preparaba la transferencia)
+    if (originQtyEdited) productUpdates.originStock = Math.max(0, Math.trunc(Number(originQtyOverride) || 0));
+    if (destQtyEdited) productUpdates.destStock = Math.max(0, Math.trunc(Number(destQtyOverride) || 0));
     
     // For transfers we will accept the chosen amount but remote validation happens at confirm time
     const key = product.docId || product.id;

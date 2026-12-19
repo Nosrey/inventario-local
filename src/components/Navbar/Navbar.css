@@ -1,102 +1,484 @@
-/* Estilos para el botón de hamburguesa */
-.hamburger {
-    display: none; /* Oculto por defecto */
-    flex-direction: column;
-    cursor: pointer;
-    padding: 10px;
-}
+@import '../../styles/designTokens.css';
 
-/* normalized-button */
-.contrast.outline.normalized-button {
-  display: inline-block !important;
-  padding: 0.5em 1.2em !important;
-  font-size: 1rem !important;
-  line-height: 1.5 !important;
-  background: none !important;
-  text-align: center !important;
-  text-decoration: none !important;
-  border-radius: 0.4em !important;
-  box-sizing: border-box !important;
-  cursor: pointer !important;
-  vertical-align: middle !important;
-}
-
-.contrast.outline.normalized-button[type="button"],
-.contrast.outline.normalized-button[type="submit"],
-.contrast.outline.normalized-button[type="reset"],
-button.contrast.outline.normalized-button {
-  appearance: none !important;
-  -webkit-appearance: none !important;
-  background: none !important;
-  outline: none !important;
-}
-
-.hamburger .line {
-    width: 25px;
-    height: 3px;
-    background-color: var(--contrast);
-    margin: 4px 0;
-}
-
-/* Menú desplegable móvil */
-.mobile-nav {
-    position: absolute;
-    top: 100%; /* Justo debajo de la navbar */
-    left: 0;
-    background-color: var(--card-background-color);
-    border: 1px solid var(--card-border-color);
-    border-radius: var(--border-radius);
-    box-shadow: var(--card-box-shadow);
-    width: 100%;
-    z-index: 1000;
-    padding: 1rem; /* Añadimos padding al contenedor principal */
-}
-
-.mobile-nav ul {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.75rem; /* Espacio vertical entre cada elemento de la lista */
-}
-
-.mobile-nav ul li {
-    padding: 0; /* Quitamos el padding del li para que no interfiera */
-    text-align: center;
-    display: flex; /* Hacemos que el li sea un flex container */
-}
-
-.mobile-nav ul li a,
-.mobile-nav ul li button {
-    width: 100%; /* Hacemos que tanto enlaces como botones ocupen todo el ancho */
-    flex-grow: 1; /* Asegura que el elemento crezca para llenar el espacio */
-    margin: 0; /* Reseteamos márgenes */
-}
-
-.desktop-nav [role="button"] {
-    padding: 0.375rem 1rem; /* Ajusta el padding horizontal */
-}
-
-/* Capas (puedes mover a un global si quieres) */
 :root {
   --layer-navbar: 600;
   --layer-modal: 1500;
 }
 
-/* Media Query para vistas móviles (orientación vertical) */
-@media (max-width: 768px) {
-    nav.container-fluid {
-        position: relative;
-        z-index: var(--layer-navbar);
-    }
+/* Override PicoCSS nav defaults cleanly so links never get negative margins */
+nav.app-navbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: var(--layer-navbar);
+  padding: 0 0.85rem !important;
+  margin: 0 !important;
+  background: color-mix(in srgb, var(--c-surface, #ffffff) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--c-border-soft, rgba(148, 163, 184, 0.25));
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);
+  display: block !important;
+}
 
-    .desktop-nav {
-        display: none; /* Oculta el menú de escritorio */
-    }
+.app-navbar-inner {
+  max-width: 74rem;
+  margin: 0 auto;
+  height: 3.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
 
-    .hamburger {
-        display: flex; /* Muestra el botón de hamburguesa */
-    }
+.navbar-brand-group {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.navbar-title {
+  font-size: 0.94rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: var(--c-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Desktop navigation: reset ALL PicoCSS nav ul/li/a margins & paddings */
+nav.app-navbar ul.desktop-nav {
+  list-style: none;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex !important;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+nav.app-navbar ul.desktop-nav li {
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+}
+
+nav.app-navbar a.app-nav-link {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  margin: 0 !important;
+  padding: 0.42rem 0.75rem !important;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  color: var(--c-text-dim);
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.2 !important;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+nav.app-navbar a.app-nav-link:hover {
+  background: var(--c-surface-alt);
+  color: var(--c-text);
+  text-decoration: none;
+}
+
+nav.app-navbar a.app-nav-link.is-active {
+  background: var(--c-accent);
+  color: #fff !important;
+  border-color: var(--c-accent);
+  box-shadow: 0 3px 10px rgba(40, 121, 208, 0.28);
+}
+
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.28rem;
+  border-radius: 999px;
+  background: #d97706;
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+nav.app-navbar a.app-nav-link.is-active .nav-badge {
+  background: rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+
+nav.app-navbar button.app-nav-logout {
+  margin: 0 0 0 0.2rem !important;
+  width: auto !important;
+  padding: 0.42rem 0.75rem !important;
+  border-radius: 9px;
+  border: 1px solid var(--c-border);
+  background: transparent;
+  color: var(--c-text-dim);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.2 !important;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+nav.app-navbar button.app-nav-logout:hover {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.08);
+}
+
+/* Status Pill */
+.net-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.26rem 0.62rem !important;
+  margin: 0 !important;
+  width: auto !important;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.1 !important;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.net-status-pill:hover {
+  transform: translateY(-1px);
+}
+
+.net-status-pill.is-online {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: #15803d;
+}
+
+.net-status-pill.is-pending {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #b45309;
+  animation: netPulse 2s infinite;
+}
+
+.net-status-pill.is-offline {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #b91c1c;
+}
+
+@media (prefers-color-scheme: dark) {
+  .net-status-pill.is-online { color: #86efac; }
+  .net-status-pill.is-pending { color: #fcd34d; }
+  .net-status-pill.is-offline { color: #fca5a5; }
+}
+
+.net-status-dot {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+@keyframes netPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.32); }
+  50% { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0); }
+}
+
+/* Hamburger & Mobile Menu */
+nav.app-navbar button.hamburger {
+  display: none;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  width: 2.35rem !important;
+  height: 2.35rem !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 9px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-alt);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.hamburger .line {
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background-color: var(--c-text);
+  margin: 0;
+}
+
+.mobile-nav {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-border);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.25);
+  z-index: 1000;
+  padding: 0.85rem 1rem 1rem;
+}
+
+nav.app-navbar .mobile-nav ul {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+nav.app-navbar .mobile-nav ul li {
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+}
+
+nav.app-navbar .mobile-nav a.app-nav-link,
+nav.app-navbar .mobile-nav button.app-nav-logout {
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0.68rem 0.75rem !important;
+  border: 1px solid var(--c-border-soft);
+  justify-content: center;
+}
+
+@media (max-width: 1020px) {
+  nav.app-navbar ul.desktop-nav {
+    display: none !important;
+  }
+  nav.app-navbar button.hamburger {
+    display: inline-flex !important;
+  }
+  .navbar-title {
+    font-size: 0.9rem;
+  }
+}
+
+@media (max-width: 480px) {
+  nav.app-navbar {
+    padding: 0 0.6rem !important;
+  }
+  .navbar-title {
+    max-width: 135px;
+    font-size: 0.84rem;
+  }
+  .net-status-pill {
+    font-size: 0.68rem;
+    padding: 0.22rem 0.48rem !important;
+  }
+}
+
+/* Modal de cola de ventas pendientes */
+.queue-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 13, 22, 0.62);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3200;
+  padding: 1rem;
+}
+
+.queue-modal-card {
+  width: min(560px, 100%);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--c-surface, #ffffff);
+  color: var(--c-text, #111827);
+  border: 1px solid var(--c-border, rgba(148, 163, 184, 0.3));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+
+.queue-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--c-border-soft, rgba(148, 163, 184, 0.2));
+}
+
+.queue-modal-header h3 { margin: 0; font-size: 1.05rem; }
+.queue-modal-header p { margin: 0.25rem 0 0; font-size: 0.82rem; color: var(--c-text-dim, #6b7280); }
+.queue-state-text.is-online { color: #16a34a; }
+.queue-state-text.is-pending { color: #d97706; }
+.queue-state-text.is-offline { color: #dc2626; }
+
+.queue-modal-close {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 8px;
+  border: 1px solid var(--c-border-soft, rgba(148, 163, 184, 0.3));
+  background: transparent;
+  color: inherit;
+  font-size: 1.2rem;
+  line-height: 1;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.queue-modal-body {
+  padding: 1rem 1.25rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.queue-sync-feedback {
+  padding: 0.6rem 0.85rem;
+  border-radius: 10px;
+  background: rgba(40, 121, 208, 0.12);
+  border: 1px solid rgba(40, 121, 208, 0.3);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.queue-empty {
+  text-align: center;
+  padding: 1.5rem 0.5rem;
+  color: var(--c-text-dim, #6b7280);
+  font-size: 0.9rem;
+}
+
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.queue-item {
+  border: 1px solid var(--c-border-soft, rgba(148, 163, 184, 0.28));
+  border-radius: 12px;
+  padding: 0.8rem 0.9rem;
+  background: var(--c-surface-alt, rgba(148, 163, 184, 0.06));
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.queue-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.queue-item-time {
+  margin-left: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--c-text-dim, #6b7280);
+}
+
+.queue-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+}
+
+.queue-badge.is-pending { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+.queue-badge.is-syncing { background: rgba(59, 130, 246, 0.16); color: #2563eb; }
+.queue-badge.is-failed { background: rgba(239, 68, 68, 0.16); color: #dc2626; }
+
+.queue-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.queue-item-items {
+  font-size: 0.8rem;
+  color: var(--c-text-dim, #6b7280);
+}
+
+.queue-item-error {
+  font-size: 0.76rem;
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.08);
+  padding: 0.35rem 0.55rem;
+  border-radius: 6px;
+}
+
+.queue-item-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+}
+
+.queue-discard-btn {
+  background: transparent;
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  color: #dc2626;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.25rem 0.6rem;
+  border-radius: 7px;
+  margin: 0;
+  width: auto;
+  cursor: pointer;
+}
+
+.queue-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  padding: 0.85rem 1.25rem;
+  border-top: 1px solid var(--c-border-soft, rgba(148, 163, 184, 0.2));
+}
+
+.queue-btn {
+  padding: 0.5rem 1rem;
+  border-radius: 9px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  margin: 0;
+  width: auto;
+  cursor: pointer;
+}
+
+.queue-btn.secondary {
+  background: transparent;
+  border: 1px solid var(--c-border, rgba(148, 163, 184, 0.35));
+  color: inherit;
+}
+
+.queue-btn.primary {
+  background: var(--c-accent, #2879d0);
+  border: 1px solid var(--c-accent, #2879d0);
+  color: #fff;
+}
+
+.queue-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }

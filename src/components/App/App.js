@@ -7,6 +7,7 @@ import Cashier from '../Cashier/Cashier';
 import Transfers from '../Transfers/Transfers';
 import Settings from '../Settings/Settings';
 import History from '../History/History.js';
+import Debts from '../Debts/Debts.js';
 
 function App({ user, onLogout, initialActiveInventoryId }) {
   return (
@@ -37,6 +38,9 @@ function App({ user, onLogout, initialActiveInventoryId }) {
               <Cashier
                 user={user}
               />
+            </Route>
+            <Route path="/debts">
+              <Debts user={user} />
             </Route>
             <Route path="/buys">
               <Buys

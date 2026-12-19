@@ -9,7 +9,7 @@ import { writeBatch, doc, setDoc, increment, serverTimestamp, runTransaction } f
 import { db } from '../../firebase.js';
 
 function Transfers({ user }) {
-  const { products, inventories, settings } = useData();
+  const { products, inventories, settings, isOnline } = useData();
   useEffect(() => {
     document.body.classList.add('app-theme-active');
     document.documentElement.classList.add('app-theme-active');
@@ -34,6 +34,8 @@ function Transfers({ user }) {
   const loadedFromCacheRef = useRef(false);
   const [transferNotice, setTransferNotice] = useState(null);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [isTransferring, setIsTransferring] = useState(false);
+  const transferringRef = useRef(false);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerSrc, setViewerSrc] = useState(null);
 
@@ -261,7 +263,12 @@ function Transfers({ user }) {
   };
 
   const confirmTransfer = async () => {
+    if (transferringRef.current || isTransferring) return;
     setShowConfirm(false);
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      setTransferNotice({ message: 'Sin conexión: necesitas internet para confirmar transferencias. Tu lista sigue guardada.', type: 'error' });
+      return;
+    }
     // basic guards
     if (!fromInventoryId || !toInventoryId || fromInventoryId === toInventoryId) {
       setTransferNotice({ message: 'Selecciona inventarios de origen y destino válidos.', type: 'error' });
@@ -294,6 +301,8 @@ function Transfers({ user }) {
       return;
     }
 
+    transferringRef.current = true;
+    setIsTransferring(true);
     try {
       const originRef = doc(db, 'inventories', fromInventoryId);
       const destRef = doc(db, 'inventories', toInventoryId);
@@ -412,18 +421,26 @@ function Transfers({ user }) {
           return; // already applied
         }
 
-        // First apply inventory quantity overrides (manual adjustments)
-        // These represent the INITIAL stock values BEFORE the transfer
+        // Merge manual stock overrides and transfer deltas into ONE atomic update per inventory doc
+        // (avoids calling tx.update twice on the same field in a single transaction)
+        const finalOriginUpdate = { ...safeOrigin };
         for (const [key, initialQty] of Object.entries(inventoryQtyOverrides.origin)) {
-          tx.update(originRef, { [`products.${key}.quantity`]: initialQty });
-        }
-        for (const [key, initialQty] of Object.entries(inventoryQtyOverrides.dest)) {
-          tx.update(destRef, { [`products.${key}.quantity`]: initialQty });
+          const transferDelta = Number(sums[key]) || 0;
+          finalOriginUpdate[`products.${key}.quantity`] = Math.max(0, Number(initialQty) - transferDelta);
         }
 
-        // Then apply normal transfer increments/decrements
-        if (Object.keys(safeOrigin).length) tx.update(originRef, { ...safeOrigin, updatedAt: serverTimestamp() });
-        if (Object.keys(safeDest).length) tx.update(destRef, { ...safeDest, updatedAt: serverTimestamp() });
+        const finalDestUpdate = { ...safeDest };
+        for (const [key, initialQty] of Object.entries(inventoryQtyOverrides.dest)) {
+          const transferDelta = Number(sums[key]) || 0;
+          finalDestUpdate[`products.${key}.quantity`] = Math.max(0, Number(initialQty) + transferDelta);
+        }
+
+        if (Object.keys(finalOriginUpdate).length) {
+          tx.update(originRef, { ...finalOriginUpdate, updatedAt: serverTimestamp() });
+        }
+        if (Object.keys(finalDestUpdate).length) {
+          tx.update(destRef, { ...finalDestUpdate, updatedAt: serverTimestamp() });
+        }
 
         // Apply product price/cost updates
         for (const [key, updates] of Object.entries(productUpdates)) {
@@ -455,6 +472,9 @@ function Transfers({ user }) {
     } catch (err) {
       console.error('confirmTransfer error', err);
       setTransferNotice({ message: 'No se pudo confirmar la transferencia.', type: 'error' });
+    } finally {
+      transferringRef.current = false;
+      setIsTransferring(false);
     }
   };
 
@@ -636,7 +656,9 @@ function Transfers({ user }) {
             <div className="nmapm-confirm-text">¿Confirmar transferencia de <strong>{items.length}</strong> producto(s)?</div>
             <div className="nmapm-confirm-actions">
               <button className="nmapm-btn" onClick={() => setShowConfirm(false)}>No</button>
-              <button className="nmapm-btn primary" onClick={confirmTransfer}>Sí, confirmar</button>
+              <button className="nmapm-btn primary" onClick={confirmTransfer} disabled={isTransferring}>
+                {isTransferring ? 'Procesando…' : 'Sí, confirmar'}
+              </button>
             </div>
           </div>
         </div>

@@ -4,6 +4,7 @@ import { createSearcher } from '../../../utils/smartSearch';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../../../firebase.js';
 import PhotoPromptModal from '../PhotoPromptModal/PhotoPromptModal.js';
+import { calculateAmounts, formatBs } from '../../../utils/currency.js';
 
 /*
   Mejoras:
@@ -89,13 +90,24 @@ function ProductSearchModal({
     if (listRef.current) listRef.current.scrollTop = 0;
   }, [useSmartSearch]);
 
-  // Escape cierra
+  // Escape cierra primero sub-modales (foto / cantidad) y luego el buscador
   useEffect(() => {
     if (!isOpen) return;
-    const handler = (e) => e.key === 'Escape' && onClose();
+    const handler = (e) => {
+      if (e.key !== 'Escape') return;
+      if (photoPrompt) {
+        setPhotoPrompt(null);
+      } else if (qtyDialog) {
+        setQtyDialog(null);
+        setQtyInputValue('');
+        requestAnimationFrame(() => inputRef.current?.focus());
+      } else {
+        onClose();
+      }
+    };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, qtyDialog, photoPrompt]);
 
   // Inventario activo
   const activeInventory = useMemo(
@@ -131,19 +143,6 @@ function ProductSearchModal({
       };
     });
   }, [allProducts, inventoryProductMap, cartQtyMap, reservedMap]);
-
-  // Ajuste precio - usa la misma lógica que Cashier para consistencia
-  const adjustUSD = useCallback((originalPriceUSD) => {
-    const { dolarBCV, dolarParalelo } = appSettings || {};
-    const price = Number(originalPriceUSD);
-    const bcv = Number(dolarBCV);
-    const paralelo = Number(dolarParalelo);
-    if (!(price > 0) || !(bcv > 0) || !(paralelo > 0)) return price || 0;
-    const precioBsExact = price * paralelo;
-    const bsRaw = Math.ceil(precioBsExact);
-    const bsRounded10 = Math.ceil(bsRaw / 10) * 10;
-    return +(precioBsExact / bcv);
-  }, [appSettings]);
 
   const handleClear = () => {
     setRawSearch('');
@@ -247,16 +246,26 @@ function ProductSearchModal({
   const startOffset = startIndex * rowHeight;
   const endOffset = (total - endIndex) * rowHeight;
 
-  // // Navegación teclado
-  // const moveFocus = (dir) => {
-  //   if (!filtered.length) return;
-  //   setFocusIndex(prev => {
-  //     let next = prev + dir;
-  //     if (next < 0) next = filtered.length - 1;
-  //     if (next >= filtered.length) next = 0;
-  //     return next;
-  //   });
-  // };
+  // Navegación con teclado (flechas ↑/↓ + Enter)
+  const moveFocus = useCallback((dir) => {
+    if (!filtered.length) return;
+    setFocusIndex((prev) => {
+      let next = prev + dir;
+      if (next < 0) next = filtered.length - 1;
+      if (next >= filtered.length) next = 0;
+      const el = listRef.current;
+      if (el) {
+        const targetTop = next * rowHeight;
+        const targetBottom = targetTop + rowHeight;
+        if (targetTop < el.scrollTop) {
+          el.scrollTop = targetTop;
+        } else if (targetBottom > el.scrollTop + el.clientHeight) {
+          el.scrollTop = targetBottom - el.clientHeight;
+        }
+      }
+      return next;
+    });
+  }, [filtered.length, rowHeight]);
 
   const showModalNotice = useCallback((message, type = 'error', ms = 2600) => {
     setModalNotice({ message, type });
@@ -264,48 +273,19 @@ function ProductSearchModal({
     showModalNotice._t = setTimeout(() => setModalNotice(null), ms);
   }, []);
 
-  // Guard reentrante para confirmar
+  // Guard reentrante para confirmar y cantidad pendiente si se abre PhotoPrompt
   const confirmingRef = useRef(false);
+  const pendingPhotoQtyRef = useRef(1);
 
-  // ==== CONFIRM (sin cambios de lógica principal, solo respeta qtyDialog.quantity que puede ser 1 cuando input '') ====
-  const confirmAddQuantity = useCallback(() => {
-    if (confirmingRef.current) return;
-    if (!qtyDialog) return;
-    confirmingRef.current = true;
-
-    const { product, quantity } = qtyDialog;
-    const chosen = quantity; // si input vacío -> 1; si 0 -> bloquea
-    if (chosen <= 0) {
-      showModalNotice('Cantidad inválida.', 'error', 1800);
-      confirmingRef.current = false;
-      return;
-    }
-    const toAdd = Math.min(chosen, product.stock);
-    if (toAdd <= 0) {
-      showModalNotice('Sin stock disponible.', 'error', 1800);
-      confirmingRef.current = false;
-      return;
-    }
-
-    // Check if product has photos
-    const hasPhotos = !!(product.thumbnailWebp || product.thumbnail || product.image || (product.images && product.images.length > 0));
-
-    if (!hasPhotos && photoPromptEnabled) {
-      // Show photo prompt instead of adding to cart immediately
-      setPhotoPrompt(product);
-      confirmingRef.current = false;
-      return;
-    }
-
-    // Product has photos, add to cart normally
-    const key = product.docId || product.id;
+  const finalizeAddProduct = useCallback((productObj, qty) => {
+    const key = productObj.docId || productObj.id;
     onAddProduct(
-      { ...product, docId: key, totalStock: product.originalStock },
-      toAdd
+      { ...productObj, docId: key, totalStock: productObj.originalStock },
+      qty
     );
 
     showModalNotice(
-      `Añadida${toAdd === 1 ? '' : 's'} ${toAdd} unidad${toAdd === 1 ? '' : 'es'} de "${product.name}".`,
+      `Añadida${qty === 1 ? '' : 's'} ${qty} unidad${qty === 1 ? '' : 'es'} de "${productObj.name}".`,
       'success',
       2200
     );
@@ -315,7 +295,8 @@ function ProductSearchModal({
     setRawSearch('');
     setSearch('');
     setFocusIndex(-1);
-    // If preference enabled, close modal immediately after add
+    setPhotoPrompt(null);
+
     if (autoCloseAfterAdd) {
       requestAnimationFrame(() => {
         confirmingRef.current = false;
@@ -328,44 +309,63 @@ function ProductSearchModal({
       inputRef.current?.focus();
       confirmingRef.current = false;
     });
-  }, [qtyDialog, onAddProduct, showModalNotice, autoCloseAfterAdd, onClose, appSettings]);
+  }, [onAddProduct, showModalNotice, autoCloseAfterAdd, onClose]);
 
-  // Handle photo prompt completion (either photo added or skipped)
-  const handlePhotoPromptComplete = useCallback((productWithPhotos) => {
-    // Add the product to cart after photo prompt is handled
-    const toAdd = qtyDialog ? Math.min(qtyDialog.quantity, qtyDialog.product.stock) : 1;
-    const key = productWithPhotos.docId || productWithPhotos.id;
-    
-    onAddProduct(
-      { ...productWithPhotos, docId: key, totalStock: productWithPhotos.originalStock },
-      toAdd
-    );
+  const quickAddOne = useCallback((product) => {
+    if (confirmingRef.current) return;
+    if (!product || product.stock <= 0) {
+      showModalNotice('No se puede añadir: sin stock disponible.', 'error', 1800);
+      return;
+    }
+    confirmingRef.current = true;
+    const hasPhotos = !!(product.thumbnailWebp || product.thumbnail || product.image || (product.images && product.images.length > 0));
+    if (!hasPhotos && photoPromptEnabled) {
+      pendingPhotoQtyRef.current = 1;
+      setPhotoPrompt(product);
+      confirmingRef.current = false;
+      return;
+    }
+    finalizeAddProduct(product, 1);
+  }, [photoPromptEnabled, showModalNotice, finalizeAddProduct]);
 
-    showModalNotice(
-      `Añadida${toAdd === 1 ? '' : 's'} ${toAdd} unidad${toAdd === 1 ? '' : 'es'} de "${productWithPhotos.name}".`,
-      'success',
-      2200
-    );
+  // ==== CONFIRM ====
+  const confirmAddQuantity = useCallback(() => {
+    if (confirmingRef.current) return;
+    if (!qtyDialog) return;
+    confirmingRef.current = true;
 
-    setQtyDialog(null);
-    setQtyInputValue('');
-    setRawSearch('');
-    setSearch('');
-    setFocusIndex(-1);
-    setPhotoPrompt(null);
-    
-    // If preference enabled, close modal immediately after add
-    if (autoCloseAfterAdd) {
-      requestAnimationFrame(() => {
-        try { onClose(); } catch (e) { /* ignore */ }
-      });
+    const { product, quantity } = qtyDialog;
+    const chosen = quantity;
+    if (chosen <= 0) {
+      showModalNotice('Cantidad inválida.', 'error', 1800);
+      confirmingRef.current = false;
+      return;
+    }
+    const toAdd = Math.min(chosen, product.stock);
+    if (toAdd <= 0) {
+      showModalNotice('Sin stock disponible.', 'error', 1800);
+      confirmingRef.current = false;
       return;
     }
 
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-  }, [qtyDialog, onAddProduct, showModalNotice, autoCloseAfterAdd, onClose]);
+    const hasPhotos = !!(product.thumbnailWebp || product.thumbnail || product.image || (product.images && product.images.length > 0));
+    if (!hasPhotos && photoPromptEnabled) {
+      pendingPhotoQtyRef.current = toAdd;
+      setPhotoPrompt(product);
+      confirmingRef.current = false;
+      return;
+    }
+
+    finalizeAddProduct(product, toAdd);
+  }, [qtyDialog, photoPromptEnabled, showModalNotice, finalizeAddProduct]);
+
+  // Handle photo prompt completion (either photo added or skipped)
+  const handlePhotoPromptComplete = useCallback((productWithPhotos) => {
+    const toAdd = qtyDialog
+      ? Math.min(qtyDialog.quantity, qtyDialog.product.stock)
+      : Math.max(1, pendingPhotoQtyRef.current || 1);
+    finalizeAddProduct(productWithPhotos, toAdd);
+  }, [qtyDialog, finalizeAddProduct]);
 
   const handlePhotoUploaded = useCallback((updatedProduct, uploaded) => {
     // Show success message
@@ -491,6 +491,12 @@ function ProductSearchModal({
                   max={qtyDialog.max}
                   value={qtyInputValue}
                   onChange={(e) => setQuantityFromInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      confirmAddQuantity();
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -587,6 +593,20 @@ function ProductSearchModal({
                   setRawSearch(e.target.value);
                   setFocusIndex(-1);
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    moveFocus(1);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    moveFocus(-1);
+                  } else if (e.key === 'Enter') {
+                    if (!filtered.length) return;
+                    e.preventDefault();
+                    const target = focusIndex >= 0 && focusIndex < filtered.length ? filtered[focusIndex] : filtered[0];
+                    if (target) attemptSelect(target);
+                  }
+                }}
                 autoComplete="off"
               />
               {rawSearch && (
@@ -635,26 +655,20 @@ function ProductSearchModal({
             )}
 
             {visibleSlice.map(({ product, index }) => {
-              const adjusted = adjustUSD(product.price);
-              const { dolarBCV, dolarParalelo } = appSettings || {};
-              const price = Number(product.price);
-              const bcv = Number(dolarBCV);
-              const par = Number(dolarParalelo);
-              // Usar la misma lógica que Cashier para calcular Bs
-              const precioBsExact = price * par;
-              const bsRaw = Math.ceil(precioBsExact);
-              const bsRounded10 = Math.ceil(bsRaw / 10) * 10;
-              const adjustedBsLabel = `${bsRounded10.toLocaleString('es-VE')} Bs.`;
+              const unit = calculateAmounts(product.price, appSettings?.dolarBCV, appSettings?.dolarParalelo);
+              const adjusted = unit.usdAdjusted;
+              const adjustedBsLabel = formatBs(unit.bs);
               const focused = index === focusIndex;
               return (
                 <ProductRow
-                  key={product.id}
+                  key={product.docId || product.id || index}
                   index={index}
                   focused={focused}
                   product={product}
                   adjusted={adjusted}
                   adjustedBsLabel={adjustedBsLabel}
                   onSelect={() => attemptSelect(product)}
+                  onQuickAdd={() => quickAddOne(product)}
                 />
               );
             })}
@@ -694,13 +708,14 @@ const ProductRow = React.memo(function ProductRow({
   focused,
   adjustedBsLabel,
   onSelect,
+  onQuickAdd,
   index
 }) {
   const out = product.stock === 0;
   const handleKey = (e) => {
     if ((e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
-      onSelect(); // ahora onSelect decide si permite o muestra aviso
+      onSelect();
     }
   };
   return (
@@ -715,7 +730,7 @@ const ProductRow = React.memo(function ProductRow({
       aria-selected={focused}
       tabIndex={focused ? 0 : -1}
       aria-disabled={out || undefined}
-      onClick={onSelect}           // permite click incluso sin stock (para mostrar aviso)
+      onClick={onSelect}
       onKeyDown={handleKey}
     >
       <div className="lps-thumb">
@@ -724,7 +739,6 @@ const ProductRow = React.memo(function ProductRow({
             src={product.thumbnailWebp || product.thumbnail || product.image}
             alt={product.name}
             loading="lazy"
-            // In the search modal we don't open the viewer on image click; keep it inert
             onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}
           />
         ) : (
@@ -741,11 +755,25 @@ const ProductRow = React.memo(function ProductRow({
         <div className="lps-line2">
           <span className="lps-id">ID: {product.id}</span>
           <span className="lps-stock">Stock: {product.stock}</span>
-          {/* equivalencia en Bs del precio ajustado */}
           <span className="lps-price-bs" aria-hidden="true" style={{ marginLeft: '0.6rem', color: 'var(--c-text-dim)', fontSize: '0.86rem' }}>
             {adjustedBsLabel}
           </span>
         </div>
+      </div>
+      <div className="lps-quick-col">
+        <button
+          type="button"
+          className="lps-quick-add-btn"
+          disabled={out}
+          title={out ? 'Sin stock' : `Añadir 1 unidad de ${product.name}`}
+          aria-label={`Añadir 1 unidad de ${product.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuickAdd();
+          }}
+        >
+          +1
+        </button>
       </div>
     </div>
   );

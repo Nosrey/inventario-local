@@ -33,6 +33,7 @@ function ProductSearchModalBuys({
   const [newBrandName, setNewBrandName] = useState('');
   const [isCreatingBrand, setIsCreatingBrand] = useState(false);
   const [inventoryQuantities, setInventoryQuantities] = useState([]);
+  const initialInventoryQuantitiesRef = useRef({});
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState('');
   const [isSavingProduct, setIsSavingProduct] = useState(false);
@@ -64,7 +65,20 @@ function ProductSearchModalBuys({
     if (photoPreview) URL.revokeObjectURL(photoPreview);
   }, [photoPreview]);
   useEffect(() => { if (isOpen) { const t = setTimeout(() => inputRef.current?.focus(), 40); return () => clearTimeout(t); } }, [isOpen]);
-  useEffect(() => { if (!isOpen) return; const handler = (e) => e.key === 'Escape' && onClose(); window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler); }, [isOpen, onClose]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const handler = (e) => {
+      if (e.key !== 'Escape') return;
+      if (qtyDialog) {
+        setQtyDialog(null);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [isOpen, onClose, qtyDialog]);
 
   const activeInventory = useMemo(() => inventories.find(i => i.id === activeInventoryId), [inventories, activeInventoryId]);
   const inventoryProductMap = activeInventory?.products || null;
@@ -158,10 +172,18 @@ function ProductSearchModalBuys({
         showModalNotice('No se pudo guardar el producto. Revisa la notificación de Compras.', 'error', 4000);
         return;
       }
-      const inventoryQtyOverrides = inventoryQuantities.map(item => ({
-        inventoryId: item.inventoryId,
-        quantity: Math.max(0, Math.trunc(Number(item.quantity) || 0))
-      }));
+      // Solo enviar overrides de inventarios cuya cantidad base REALMENTE modificó el usuario
+      // (evita pisar ventas hechas en Cashier mientras se armaba la compra)
+      const initialMap = initialInventoryQuantitiesRef.current || {};
+      const inventoryQtyOverrides = inventoryQuantities
+        .map(item => ({
+          inventoryId: item.inventoryId,
+          quantity: Math.max(0, Math.trunc(Number(item.quantity) || 0))
+        }))
+        .filter(item => {
+          const initialQty = initialMap[item.inventoryId];
+          return initialQty !== undefined && item.quantity !== Number(initialQty);
+        });
       onAddProduct({
         ...product,
         ...savedProduct,
@@ -187,10 +209,16 @@ function ProductSearchModalBuys({
 
   const openQtyDialog = useCallback((p) => {
     const key = p.docId || p.id;
-    const productInventories = inventories.map(inventory => ({
-      inventoryId: inventory.id,
-      quantity: Number(inventory.products?.[key]?.quantity) || 0
-    }));
+    const initialMap = {};
+    const productInventories = inventories.map(inventory => {
+      const qty = Number(inventory.products?.[key]?.quantity) || 0;
+      initialMap[inventory.id] = qty;
+      return {
+        inventoryId: inventory.id,
+        quantity: qty
+      };
+    });
+    initialInventoryQuantitiesRef.current = initialMap;
     setQtyDialog({ product: p, quantity: 1 });
     setQtyInputValue('1');
     setEditName(p.name || '');

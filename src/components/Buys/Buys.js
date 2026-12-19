@@ -36,7 +36,7 @@ const formatUSD = (v) =>
 const formatBs = (v) => `${Math.max(0, Math.round(v)).toLocaleString('es-VE')} Bs.`;
 
 function Buys({ user, initialActiveInventoryId }) {
-  const { loading, products, inventories, brands, settings } = useData();
+  const { loading, products, inventories, brands, settings, isOnline } = useData();
   useEffect(() => {
     document.body.classList.add('app-theme-active');
     document.documentElement.classList.add('app-theme-active');
@@ -235,83 +235,13 @@ function Buys({ user, initialActiveInventoryId }) {
       }
       if (parsed.activeTabId && typeof parsed.activeTabId === 'string') setActiveTabId(parsed.activeTabId);
 
-      // Reconcile quantities with stock similar to Cashier
-      const reconcileTabsWithStock = (tabsToRecon, invId) => {
-        const inv = inventories.find(i => i.id === invId) || inventories[0];
-        if (!inv) return { tabs: tabsToRecon, adjustments: [] };
-
-        // clone tabs
-        const clone = tabsToRecon.map(t => ({ ...t, cart: (t.cart || []).map(i => ({ ...i })) }));
-        const activeIdx = clone.findIndex(t => t.id === activeTabId) !== -1 ? clone.findIndex(t => t.id === activeTabId) : 0;
-        const activeTab = clone[activeIdx];
-
-        // collect product ids present in any tab
-        const allPids = new Set();
-        for (const t of clone) for (const it of t.cart || []) if (it?.docId) allPids.add(it.docId);
-
-        const adjustments = [];
-
-        for (const pid of allPids) {
-          const invProducts = inv.products || {};
-          // If the inventory doesn't contain this product id, skip adjustments
-          // (do not assume missing === 0 stock; item may belong to another inventory)
-          if (!(pid in invProducts)) continue;
-          const totalStock = Number(invProducts[pid]?.quantity) || 0;
-          const desiredActive = Number((activeTab.cart.find(i => i.docId === pid) || { quantity: 0 }).quantity) || 0;
-
-          // If the inventory explicitly reports zero stock, be conservative and
-          // do not force cached quantities to 0 during restore. The zero value
-          // in the inventory may be stale or represent a different source of
-          // truth; we'll rely on confirm-time remote validation instead.
-          if (totalStock === 0) {
-            // Inventory reports zero stock; skip aggressive adjustment during restore.
-            continue;
-          }
-
-          if (desiredActive >= totalStock) {
-            const newActiveQty = Math.min(desiredActive, totalStock);
-            if (newActiveQty !== desiredActive) {
-              const item = activeTab.cart.find(i => i.docId === pid);
-              if (item) {
-                adjustments.push(`${item.name || pid} (pestaña ${activeTab.id}): ${desiredActive}→${newActiveQty}`);
-                item.quantity = newActiveQty;
-              }
-            }
-            // zero others
-            for (const t of clone) {
-              if (t.id === activeTab.id) continue;
-              const it = t.cart.find(i => i.docId === pid);
-              if (it && Number(it.quantity) > 0) {
-                adjustments.push(`${it.name || pid} (pestaña ${t.id}): ${it.quantity}→0`);
-                it.quantity = 0;
-              }
-            }
-          } else {
-            // keep active desired, distribute remaining to other tabs in ascending order
-            let remaining = totalStock - desiredActive;
-            for (const t of clone.filter(t => t.id !== activeTab.id).sort((a,b) => Number(a.id) - Number(b.id))) {
-              const it = t.cart.find(i => i.docId === pid);
-              if (!it) continue;
-              const old = Number(it.quantity) || 0;
-              const allowed = Math.min(old, remaining);
-              if (old !== allowed) {
-                adjustments.push(`${it.name || pid} (pestaña ${t.id}): ${old}→${allowed}`);
-                it.quantity = allowed;
-              }
-              remaining = Math.max(0, remaining - allowed);
-            }
-          }
-        }
-
-        return { tabs: clone, adjustments };
-      };
-
-      const invIdToUse = parsed.activeInventoryId && inventories.some(i => i.id === parsed.activeInventoryId) ? parsed.activeInventoryId : (inventories[0]?.id || null);
-      const { tabs: adjustedTabs, adjustments } = reconcileTabsWithStock(cachedTabs, invIdToUse);
-      try {
-        /* debug log removed */
-      } catch (e) { /* ignore logging errors */ }
-      setTabs(adjustedTabs);
+      // En Compras NO debemos recortar cantidades contra el stock actual (estamos comprando stock nuevo).
+      // Simplemente restauramos las pestañas guardadas filtrando ítems con cantidad <= 0.
+      const cleanedTabs = cachedTabs.map(t => ({
+        ...t,
+        cart: (t.cart || []).filter(it => Number(it.quantity) > 0)
+      }));
+      setTabs(cleanedTabs);
       // Si no se notificó aún en la fase rápida, notificar ahora cuando haya items
       if (!notifiedLoadedRef.current && finalCount > 0) {
         showNotification('Se cargaron los datos de la sesión anterior.', 'info', 5000);
@@ -596,7 +526,13 @@ function Buys({ user, initialActiveInventoryId }) {
     retryRef.current = { timer: null, running: false, resolve: null, reject: null };
   };
 
-  const showErrorWithRetry = (errMsg, operationFn, autoSeconds = 30) => {
+  useEffect(() => {
+    return () => {
+      try { if (retryRef.current.timer) clearInterval(retryRef.current.timer); } catch (e) {}
+    };
+  }, []);
+
+  const showErrorWithRetry = (errMsg, operationFn, autoSeconds = 30, onSuccess = null) => {
     // If already retrying, ignore
     if (retryRef.current.running) return;
     let seconds = autoSeconds;
@@ -609,9 +545,12 @@ function Buys({ user, initialActiveInventoryId }) {
       try {
         const fn = lastOperationRef.current || operationFn;
         const res = await fn();
-        // success: clear notification and timers
+        // success: clear notification, timers and run post-success UI cleanup
         clearRetry();
-        setNotification({ message: 'Operación completada correctamente.', type: 'success' });
+        if (typeof onSuccess === 'function') {
+          try { onSuccess(); } catch (e) {}
+        }
+        setNotification({ message: 'Compra sincronizada correctamente.', type: 'success' });
         return res;
       } catch (err) {
         console.error('Retry operation failed:', err);
@@ -660,14 +599,26 @@ function Buys({ user, initialActiveInventoryId }) {
     }
   };
 
-  // Price editing helpers (work with USD-adjusted like in Cashier)
+  // Price & quantity editing helpers scoped by `${activeTabId}:${docId}` so edits never bleed across tabs
   const [priceEditMap, setPriceEditMap] = useState({});
+  const [qtyEditMap, setQtyEditMap] = useState({});
   const commitPriceEdit = (docId) => {
-    const raw = priceEditMap[docId];
+    const key = `${activeTabId}:${docId}`;
+    const raw = priceEditMap[key];
     if (raw === undefined) return;
-    // apply locally only; persist to product doc happens when the buy is confirmed
     handleAdjustedCostChange(docId, raw);
-    setPriceEditMap(prev => { const next = { ...prev }; delete next[docId]; return next; });
+    setPriceEditMap(prev => { const next = { ...prev }; delete next[key]; return next; });
+  };
+  const commitQtyEdit = (docId) => {
+    const key = `${activeTabId}:${docId}`;
+    const raw = qtyEditMap[key];
+    if (raw === undefined) return;
+    const cleaned = String(raw).trim();
+    if (cleaned !== '') {
+      const q = Math.trunc(Number(cleaned));
+      if (Number.isFinite(q) && q > 0) handleQuantityChange(docId, q);
+    }
+    setQtyEditMap(prev => { const next = { ...prev }; delete next[key]; return next; });
   };
 
   const handleAddProductToCart = (product, quantity = 1) => {
@@ -828,11 +779,21 @@ function Buys({ user, initialActiveInventoryId }) {
   };
 
   const handleConfirmBuy = async () => {
+    if (isProcessingBuy) return;
     if (cart.length === 0) { showNotification('El carrito está vacío.', 'error'); return; }
     if (!activeInventoryId) { showNotification('No hay un inventario seleccionado.', 'error'); return; }
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      showNotification('Sin conexión: necesitas internet para confirmar compras. Tu pestaña queda guardada en caché.', 'error', 6000);
+      return;
+    }
 
+  const buyTabId = activeTabId;
   setIsProcessingBuy(true);
   let operationFn = null;
+  const clearBuyTab = () => {
+    markUserInteracted();
+    setTabs(prev => prev.map(t => (t.id === buyTabId ? { ...t, cart: [] } : t)));
+  };
   try {
       // --- VALIDACIÓN PREVIA (usar cache cuando sea posible) ---
       const inventoryById = new Map(inventories.map(inventory => [inventory.id, inventory]));
@@ -937,8 +898,10 @@ function Buys({ user, initialActiveInventoryId }) {
       const totalsCalc = calculateAmounts(cartTotal, appSettings.dolarBCV, appSettings.dolarParalelo);
       const activeInventoryName = inventories.find(i => i.id === activeInventoryId)?.name || '';
 
-      // Prepare a stable pending key so retries use the same buyId
-      const pendingKey = user?.uid ? `buys:pending:${user.uid}` : 'buys:pending:anon';
+      // Prepare a stable per-tab pending key so tabs never collide on retries
+      const pendingKey = user?.uid
+        ? `buys:pending:${user.uid}:tab:${buyTabId}`
+        : `buys:pending:anon:tab:${buyTabId}`;
       let stored = null;
       try { stored = JSON.parse(localStorage.getItem(pendingKey) || 'null'); } catch (e) { stored = null; }
       const stableBuyId = stored?.buyId || buyId;
@@ -1024,13 +987,12 @@ function Buys({ user, initialActiveInventoryId }) {
       await operationFn();
 
       showNotification('Compra registrada con éxito.', 'success');
-  markUserInteracted();
-  setCurrentTabCart([]);
+      clearBuyTab();
     } catch (err) {
       console.error('Error al procesar la compra:', err);
-      // If we have operationFn, start retry manager (do not override the whole UI error state)
+      // If we have operationFn, start retry manager (and clear the tab once retry succeeds)
       if (typeof operationFn === 'function') {
-        showErrorWithRetry('Error al procesar la compra', operationFn, 30).catch(() => {});
+        showErrorWithRetry('Error al procesar la compra', operationFn, 30, clearBuyTab).catch(() => {});
       } else {
         setError(err?.message || 'No se pudo completar la compra.');
         showNotification(err?.message || 'No se pudo completar la compra.', 'error');
@@ -1062,9 +1024,24 @@ function Buys({ user, initialActiveInventoryId }) {
               {/* lastLoadInfo debug removed to match Cashier UI */}
               {/* cache debug removed to match Cashier behaviour */}
               <div className="tabs-row" role="tablist" aria-label="Pestañas de compras">
-                {tabs.map(t => (
-                  <button key={t.id} role="tab" aria-selected={t.id === activeTabId} className={`tab-btn${t.id === activeTabId ? ' active' : ''}`} onClick={() => setActiveTabId(t.id)}>{t.name}</button>
-                ))}
+                {tabs.map(t => {
+                  const count = (t.cart || []).reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+                  const hasItems = count > 0;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={t.id === activeTabId}
+                      className={`tab-btn${t.id === activeTabId ? ' active' : ''}${hasItems ? ' has-items' : ''}`}
+                      onClick={() => setActiveTabId(t.id)}
+                      title={hasItems ? `Pestaña ${t.name}: ${count} unidad(es)` : `Pestaña ${t.name}`}
+                    >
+                      <span>{t.name}</span>
+                      {hasItems && <span className="tab-badge">{count > 99 ? '99+' : count}</span>}
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="inventory-selector-wrapper">
@@ -1116,7 +1093,19 @@ function Buys({ user, initialActiveInventoryId }) {
                         <div className="cart-cell price" data-label="Costo">
                           <div className="unit-price-row">
                             <label className="unit-price-editor">
-                              <input type="text" inputMode="decimal" pattern="[0-9.,]*" value={ priceEditMap[item.docId] ?? (item.cost !== undefined && item.cost !== null ? String(Number(item.cost).toFixed(2)) : '') } onChange={(e) => setPriceEditMap(prev => ({ ...prev, [item.docId]: e.target.value }))} onBlur={() => commitPriceEdit(item.docId)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') setPriceEditMap(prev => { const next = { ...prev }; delete next[item.docId]; return next; }); }} aria-label={`Costo unitario USD de ${item.name}`} />
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                pattern="[0-9.,]*"
+                                value={priceEditMap[`${activeTabId}:${item.docId}`] ?? (item.cost !== undefined && item.cost !== null ? String(Number(item.cost).toFixed(2)) : '')}
+                                onChange={(e) => setPriceEditMap(prev => ({ ...prev, [`${activeTabId}:${item.docId}`]: e.target.value }))}
+                                onBlur={() => commitPriceEdit(item.docId)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.currentTarget.blur();
+                                  else if (e.key === 'Escape') setPriceEditMap(prev => { const next = { ...prev }; delete next[`${activeTabId}:${item.docId}`]; return next; });
+                                }}
+                                aria-label={`Costo unitario USD de ${item.name}`}
+                              />
                               <span className="suffix">USD</span>
                               {item.customCost && item.baseCost !== item.cost && (
                                 <button type="button" className="reset-price-btn" onClick={() => resetUnitCost(item.docId)} title="Restaurar costo original">↺</button>
@@ -1128,7 +1117,23 @@ function Buys({ user, initialActiveInventoryId }) {
                         <div className="cart-cell quantity" data-label="Cant.">
                           <div className="qty-control" role="group" aria-label={`Cantidad de ${item.name}`}>
                             <QtyButton variant="minus" onClick={() => decrementQuantity(item.docId)} ariaLabel={`Restar 1 a ${item.name}`} disabled={item.quantity <= 1} />
-                            <span className="qty-number" aria-live="polite">{item.quantity}</span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              className="qty-direct-input"
+                              aria-label={`Cantidad directa de ${item.name}`}
+                              value={qtyEditMap[`${activeTabId}:${item.docId}`] ?? String(item.quantity)}
+                              onChange={(e) => setQtyEditMap(prev => ({ ...prev, [`${activeTabId}:${item.docId}`]: e.target.value.replace(/[^\d]/g, '') }))}
+                              onFocus={(e) => e.target.select()}
+                              onBlur={() => commitQtyEdit(item.docId)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') e.currentTarget.blur();
+                                else if (e.key === 'Escape') {
+                                  setQtyEditMap(prev => { const next = { ...prev }; delete next[`${activeTabId}:${item.docId}`]; return next; });
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                            />
                             <QtyButton variant="plus" onClick={() => incrementQuantity(item.docId)} ariaLabel={`Sumar 1 a ${item.name}`} />
                           </div>
                         </div>
