@@ -17,7 +17,7 @@ import './MultiPaymentEditor.css';
 const DIRECT_METHODS = [
   { id: 'divisa', label: 'Divisa ($)', currency: 'USD', hasRef: false },
   { id: 'pago_movil', label: 'Pago móvil', currency: 'BS', hasRef: true },
-  { id: 'punto', label: 'Punto', currency: 'BS', hasRef: true },
+  { id: 'punto', label: 'Punto', currency: 'BS', hasRef: false },
   { id: 'efectivo', label: 'Efectivo Bs', currency: 'BS', hasRef: false },
 ];
 

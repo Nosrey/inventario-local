@@ -30,14 +30,30 @@ export const splitBsIntoUsdAndBs = (amountBs, bcvRate) => {
     return { usdExact: 0, usdInt: 0, usdIntBs: 0, bsRest: bs };
   }
 
-  const usdExact = bs / bcv;
-  // Avoid floating-point edge cases like 4.999999999 -> floor 4
-  const usdInt = Math.floor(usdExact + EPSILON);
-  const usdIntBs = Math.round(usdInt * bcv);
-  const bsRest = Math.max(0, bs - usdIntBs);
+  const usdExactRaw = bs / bcv;
+  const usdExact = to2(usdExactRaw);
+  let usdInt = Math.floor(usdExactRaw + EPSILON);
+  let usdIntBs = Math.round(usdInt * bcv);
+  let bsRest = Math.max(0, bs - usdIntBs);
+
+  // Evitar mostrar "$8.00" y a la vez "$7 + 944 Bs." por 1–5 Bs. de diferencia
+  // o colas insignificantes como "$8 + 2 Bs.". El total en Bs. se mantiene intacto.
+  const snapThresholdBs = Math.max(5, Math.round(bcv * 0.005));
+  const distToNextUsd = Math.round((usdInt + 1) * bcv) - bs;
+
+  if (
+    (bsRest > 0 && distToNextUsd <= snapThresholdBs) ||
+    (usdExact >= usdInt + 1 - EPSILON && bsRest > 0)
+  ) {
+    usdInt += 1;
+    usdIntBs = Math.round(usdInt * bcv);
+    bsRest = 0;
+  } else if (usdInt > 0 && bsRest > 0 && bsRest <= snapThresholdBs) {
+    bsRest = 0;
+  }
 
   return {
-    usdExact: to2(usdExact),
+    usdExact,
     usdInt: Math.max(0, usdInt),
     usdIntBs: Math.max(0, usdIntBs),
     bsRest,
@@ -92,11 +108,17 @@ export const calculateAmounts = (amountUSD, bcvRate, paraleloRate) => {
  * Computes consistent cart totals (Bs, BCV-adjusted USD, base divisa USD, and Mixto split).
  * Fixes the bug where bsDecimals summed per-unit decimals independently of total usdInt.
  */
-export const calculateCartTotals = (cart, bcvRate, paraleloRate, discountPercent = 0) => {
+export const calculateCartTotals = (
+  cart,
+  bcvRate,
+  paraleloRate,
+  discountPercent = 0,
+  discountBsOverride = null
+) => {
   const items = Array.isArray(cart) ? cart : [];
   const bcv = safeNumber(bcvRate);
   const par = safeNumber(paraleloRate);
-  const discPct = Math.min(50, Math.max(0, safeNumber(discountPercent)));
+  const rawDiscPct = Math.min(90, Math.max(0, safeNumber(discountPercent)));
 
   let subtotalBs = 0;
   let subtotalBaseUsd = 0;
@@ -105,26 +127,56 @@ export const calculateCartTotals = (cart, bcvRate, paraleloRate, discountPercent
     const qty = Math.max(0, safeNumber(item?.quantity));
     if (qty <= 0) continue;
     const price = Math.max(0, safeNumber(item?.price));
-    const unit = calculateAmounts(price, bcv, par);
-    const unitBsRounded = Math.max(0, Math.round(unit.bs));
-    subtotalBs += unitBsRounded * qty;
-    subtotalBaseUsd += price * qty;
+    const hasCustomBs =
+      item?.customBs !== undefined &&
+      item?.customBs !== null &&
+      String(item.customBs).trim() !== '' &&
+      safeNumber(item.customBs) >= 0;
+
+    if (hasCustomBs) {
+      const unitBs = Math.max(0, Math.round(safeNumber(item.customBs)));
+      subtotalBs += unitBs * qty;
+      subtotalBaseUsd += (par > 0 ? unitBs / par : price) * qty;
+    } else {
+      const unit = calculateAmounts(price, bcv, par);
+      const unitBsRounded = Math.max(0, Math.round(unit.bs));
+      subtotalBs += unitBsRounded * qty;
+      subtotalBaseUsd += price * qty;
+    }
   }
 
-  const factor = 1 - discPct / 100;
-  const totalBs = discPct > 0
-    ? Math.max(0, Math.round(subtotalBs * factor))
-    : Math.max(0, Math.round(subtotalBs));
+  const subtotalBsRounded = Math.round(subtotalBs);
+  const hasBsOverride =
+    discountBsOverride !== null &&
+    discountBsOverride !== undefined &&
+    safeNumber(discountBsOverride) > 0;
 
-  const discountBs = Math.max(0, Math.round(subtotalBs - totalBs));
-  const baseUsd = to2(subtotalBaseUsd * factor);
+  let totalBs;
+  let discountBs;
+  let discPct;
+
+  if (hasBsOverride && subtotalBsRounded > 0) {
+    discountBs = Math.min(subtotalBsRounded, Math.round(safeNumber(discountBsOverride)));
+    totalBs = Math.max(0, subtotalBsRounded - discountBs);
+    discPct = to2((discountBs / subtotalBsRounded) * 100);
+  } else {
+    discPct = rawDiscPct;
+    const factor = 1 - discPct / 100;
+    totalBs = discPct > 0
+      ? Math.max(0, Math.round(subtotalBsRounded * factor))
+      : subtotalBsRounded;
+    discountBs = Math.max(0, subtotalBsRounded - totalBs);
+  }
+
+  const effectiveFactor = subtotalBsRounded > 0 ? totalBs / subtotalBsRounded : 1;
+  const baseUsd = to2(subtotalBaseUsd * effectiveFactor);
 
   if (bcv > 0 && par > 0) {
     const split = splitBsIntoUsdAndBs(totalBs, bcv);
-    const subtotalUsdAdjusted = to2(subtotalBs / bcv);
+    const subtotalUsdAdjusted = to2(subtotalBsRounded / bcv);
     return {
       bs: totalBs,
-      subtotalBs: Math.round(subtotalBs),
+      subtotalBs: subtotalBsRounded,
       discountPercent: discPct,
       discountBs,
       baseUsd,
@@ -140,7 +192,7 @@ export const calculateCartTotals = (cart, bcvRate, paraleloRate, discountPercent
   const usdInt = Math.max(0, Math.floor(fallbackUsd + EPSILON));
   return {
     bs: totalBs,
-    subtotalBs: Math.round(subtotalBs),
+    subtotalBs: subtotalBsRounded,
     discountPercent: discPct,
     discountBs,
     baseUsd,

@@ -1838,3 +1838,223 @@ body.app-theme-active main > .card{
     grid-template-columns: 1fr;
   }
 }
+
+/* Editor de precio unitario en Bs. debajo del de USD */
+.unit-price-editor.is-bs-editor {
+  margin-top: 0.3rem;
+  min-height: 1.95rem;
+  height: 1.95rem;
+  background: var(--c-surface-alt);
+  border-color: var(--c-border-soft);
+}
+.unit-price-editor.is-bs-editor input {
+  font-size: 0.8rem !important;
+  font-weight: 700;
+}
+.unit-price-editor.is-bs-editor .suffix {
+  font-size: 0.68rem;
+}
+
+/* Modal de confirmación de pago menor -> descuento real */
+.paid-less-modal-card {
+  max-width: 500px;
+}
+.paid-less-highlight {
+  margin: 0.75rem 0 1rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid rgba(40, 121, 208, 0.35);
+  background: var(--c-blue-soft);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+.paid-less-actions {
+  flex-wrap: wrap;
+}
+
+/* Tabs y Panel Pago Móvil del Día dentro del modal Hoy */
+.today-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+}
+.today-tab-btn {
+  margin: 0 !important;
+  padding: 0.48rem 0.75rem !important;
+  border-radius: 9px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface-alt);
+  color: var(--c-text-dim);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.today-tab-btn.is-active {
+  background: var(--c-accent);
+  border-color: var(--c-accent);
+  color: #fff;
+}
+.today-pm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.today-pm-summary-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--c-blue-border-strong, var(--c-accent));
+  background: var(--c-blue-soft);
+}
+.today-pm-summary-bar > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.today-pm-summary-bar span {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--c-text-dim);
+}
+.today-pm-summary-bar strong {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--c-accent);
+  font-variant-numeric: tabular-nums;
+}
+.today-pm-copy-btn {
+  width: auto !important;
+  margin: 0 !important;
+  padding: 0.36rem 0.72rem !important;
+  border-radius: 8px;
+  border: 1px solid var(--c-accent);
+  background: var(--c-surface);
+  color: var(--c-accent);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.today-pm-search {
+  margin: 0 !important;
+  height: 2.3rem !important;
+  min-height: 0 !important;
+  padding: 0 0.7rem !important;
+  border-radius: 9px !important;
+  border: 1px solid var(--c-border) !important;
+  background: var(--c-surface-alt) !important;
+  color: var(--c-text) !important;
+  font-size: 0.82rem !important;
+}
+.today-pm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 44vh;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+.today-pm-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.58rem 0.75rem;
+  border-radius: 10px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-surface-alt);
+}
+.today-pm-left {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+  flex: 1;
+}
+.today-pm-top-line {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.today-pm-ref {
+  font-size: 0.78rem;
+  font-weight: 800;
+  padding: 0.12rem 0.45rem;
+  border-radius: 6px;
+  background: var(--c-blue-soft);
+  color: var(--c-accent);
+  font-variant-numeric: tabular-nums;
+}
+.today-pm-ref.is-missing {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--c-text-dim);
+}
+.today-pm-time {
+  font-size: 0.74rem;
+  color: var(--c-text-dim);
+}
+.today-pm-tag {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--c-border-soft);
+  color: var(--c-text-dim);
+}
+.today-pm-tag.is-pending {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #d97706;
+}
+.today-pm-detail {
+  font-size: 0.74rem;
+  color: var(--c-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.today-pm-amount {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--c-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.change-multi-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.change-summary-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.change-summary-rows > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.52rem 0.75rem;
+  border-radius: 9px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-surface-alt);
+  font-size: 0.84rem;
+}
+.change-summary-rows span {
+  color: var(--c-text-dim);
+  font-weight: 600;
+}
+.change-summary-rows strong {
+  color: var(--c-text);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}

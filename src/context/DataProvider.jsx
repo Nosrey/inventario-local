@@ -7,6 +7,7 @@ import {
   processSalesQueue,
   removeSaleFromQueue,
 } from '../utils/salesQueue';
+import { deriveProductGroups } from '../utils/productVariants';
 
 const DataContext = createContext(null);
 
@@ -271,6 +272,15 @@ export function DataProvider({ children, user }) {
   }, [checkConnectivity]);
 
   const products = useMemo(() => Object.values(productsMap), [productsMap]);
+  const productGroups = useMemo(
+    () => deriveProductGroups(products, inventories),
+    [products, inventories]
+  );
+  const productGroupsMap = useMemo(() => {
+    const m = {};
+    for (const g of productGroups) m[g.groupId] = g;
+    return m;
+  }, [productGroups]);
   const openDebtsCount = useMemo(
     () => debtors.filter((d) => d?.status === 'open').length,
     [debtors]
@@ -280,6 +290,8 @@ export function DataProvider({ children, user }) {
     loading,
     products,
     productsMap,
+    productGroups,
+    productGroupsMap,
     inventories,
     brands,
     settings,
@@ -297,6 +309,8 @@ export function DataProvider({ children, user }) {
     loading,
     products,
     productsMap,
+    productGroups,
+    productGroupsMap,
     inventories,
     brands,
     settings,

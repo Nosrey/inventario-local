@@ -1,87 +1,184 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
-// import { BrowserRouter } from 'react-router-dom';
 import { HashRouter } from 'react-router-dom';
 import App from './components/App/App.js';
 import Auth from './components/Auth/Auth.js';
 import { getAuth, onAuthStateChanged, signOut } from 'firebase/auth';
-import { doc, getDoc, setDoc, serverTimestamp, /* ... */ getDocFromServer } from 'firebase/firestore';
-import { app, db } from './firebase.js'; // usar instancia compartida con cache persistente
+import { doc, getDoc, setDoc, getDocFromServer } from 'firebase/firestore';
+import { app, db } from './firebase.js';
 import { DataProvider } from './context/DataProvider.jsx';
 
-// Añadidos: instancia de auth y claves de localStorage usadas abajo
 const auth = getAuth(app);
-const lsKey = 'activeInventoryId';
-const lsValue = typeof window !== 'undefined' ? localStorage.getItem(lsKey) : null;
+const ACTIVE_INV_KEY = 'activeInventoryId';
+const SESSION_CACHE_KEY = 'iris:verifiedSession:v1';
+const REVERIFY_INTERVAL_MS = 10 * 60 * 1000; // Re-verificar silenciosamente tras 10 min en segundo plano
+
+const readCachedSession = () => {
+  try {
+    const raw = localStorage.getItem(SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.uid && parsed.activate === true) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const writeCachedSession = (data) => {
+  try {
+    if (!data) {
+      localStorage.removeItem(SESSION_CACHE_KEY);
+    } else {
+      localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(data));
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+};
 
 function Root() {
   const [user, setUser] = useState(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [authError, setAuthError] = useState('');
-  const [activeInventoryId, setActiveInventoryId] = useState(null); // NUEVO
+  const [activeInventoryId, setActiveInventoryId] = useState(() => {
+    try {
+      return localStorage.getItem(ACTIVE_INV_KEY) || null;
+    } catch {
+      return null;
+    }
+  });
+
+  const lastServerVerifyRef = useRef(0);
+  const currentUidRef = useRef(null);
 
   useEffect(() => {
+    let mounted = true;
 
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      if (currentUser) {
-        if (lsValue) {
-          setActiveInventoryId(lsValue); // Fallback inmediato
-        }
+    const verifyUserWithServer = async (currentUser, { allowOptimisticBoot = false } = {}) => {
+      const userDocRef = doc(db, 'users', currentUser.uid);
+      let userDocSnapshot = null;
 
-        const userDocRef = doc(db, 'users', currentUser.uid);
-        // FORZAR lectura desde el servidor para asegurar estado "activate" actualizado
-        let userDocSnapshot;
+      try {
+        userDocSnapshot = await getDocFromServer(userDocRef);
+      } catch {
         try {
-          userDocSnapshot = await getDocFromServer(userDocRef);
-        } catch (serverErr) {
-          // fallback (cache / online) si getDocFromServer no está disponible o falla
           userDocSnapshot = await getDoc(userDocRef);
+        } catch {
+          // Sin red al arrancar: si ya estaba optimista en caché local, permitir trabajar offline
+          if (allowOptimisticBoot) return;
+          userDocSnapshot = null;
         }
+      }
 
-        if (userDocSnapshot?.exists()) {
-          const data = userDocSnapshot.data();
-          if (data.activate === true) {
-            setUser(currentUser);
-            if (data.activeInventory) {
-              setActiveInventoryId(data.activeInventory);
-              localStorage.setItem(lsKey, data.activeInventory);
-            }
-          } else {
-            setAuthError('Tu cuenta aún no ha sido activada por un administrador.');
-            await signOut(auth);
-            setUser(null);
-            setActiveInventoryId(null);
+      if (!mounted || currentUidRef.current !== currentUser.uid) return;
+      lastServerVerifyRef.current = Date.now();
+
+      if (userDocSnapshot?.exists()) {
+        const data = userDocSnapshot.data();
+        if (data.activate === true) {
+          setUser(currentUser);
+          if (data.activeInventory) {
+            setActiveInventoryId(data.activeInventory);
+            try { localStorage.setItem(ACTIVE_INV_KEY, data.activeInventory); } catch {}
           }
-        } else {
-          await setDoc(userDocRef, {
-            activate: false,
-            createdAt: new Date(),
-            email: currentUser.email,
+          writeCachedSession({
             uid: currentUser.uid,
-            accessLevel: 1, // nuevo: valor por defecto
+            activate: true,
+            accessLevel: Number(data.accessLevel) || 1,
+            activeInventory: data.activeInventory || null,
+            verifiedAt: Date.now(),
           });
-          setAuthError('REGISTRATION_SUCCESS');
+        } else {
+          // Cuenta desactivada o revocada: expulsar inmediatamente
+          writeCachedSession(null);
+          setAuthError('Tu cuenta aún no ha sido activada por un administrador.');
           await signOut(auth);
+          if (!mounted) return;
           setUser(null);
           setActiveInventoryId(null);
         }
-      } else {
+      } else if (userDocSnapshot) {
+        // Primer registro: crear perfil inactivo nivel 1
+        writeCachedSession(null);
+        await setDoc(userDocRef, {
+          activate: false,
+          createdAt: new Date(),
+          email: currentUser.email,
+          uid: currentUser.uid,
+          accessLevel: 1,
+        });
+        if (!mounted) return;
+        setAuthError('REGISTRATION_SUCCESS');
+        await signOut(auth);
+        if (!mounted) return;
         setUser(null);
         setActiveInventoryId(null);
       }
-      setLoadingAuth(false);
+      if (mounted) setLoadingAuth(false);
+    };
+
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      if (!mounted) return;
+
+      if (currentUser) {
+        currentUidRef.current = currentUser.uid;
+        const cached = readCachedSession();
+        const canBootOptimistically = cached && cached.uid === currentUser.uid && cached.activate === true;
+
+        if (canBootOptimistically) {
+          // Arranque instantáneo (sin pantalla molesta "Verificando sesión...")
+          setUser(currentUser);
+          if (cached.activeInventory) {
+            setActiveInventoryId(cached.activeInventory);
+          }
+          setLoadingAuth(false);
+          // Re-verificar silenciosamente contra el servidor en segundo plano
+          verifyUserWithServer(currentUser, { allowOptimisticBoot: true });
+        } else {
+          setLoadingAuth(true);
+          await verifyUserWithServer(currentUser, { allowOptimisticBoot: false });
+        }
+      } else {
+        currentUidRef.current = null;
+        writeCachedSession(null);
+        setUser(null);
+        setActiveInventoryId(null);
+        setLoadingAuth(false);
+      }
     });
 
-    return () => unsubscribe();
+    // Al volver de minimizar tras un rato, re-verificar en silencio SIN mostrar pantalla de carga
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      const currentUser = auth.currentUser;
+      if (!currentUser) return;
+      if (Date.now() - lastServerVerifyRef.current > REVERIFY_INTERVAL_MS) {
+        verifyUserWithServer(currentUser, { allowOptimisticBoot: true });
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      mounted = false;
+      unsubscribe();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   const handleLogout = () => {
-    const auth = getAuth(app);
+    writeCachedSession(null);
     signOut(auth);
   };
 
   if (loadingAuth) {
-    return <article aria-busy="true">Verificando sesión...</article>;
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+        <article aria-busy="true" style={{ maxWidth: '320px', width: '100%', textAlign: 'center', margin: 0 }}>
+          Iniciando sesión…
+        </article>
+      </div>
+    );
   }
 
   return (
@@ -91,7 +188,7 @@ function Root() {
           <App
             user={user}
             onLogout={handleLogout}
-            initialActiveInventoryId={activeInventoryId} /* NUEVO */
+            initialActiveInventoryId={activeInventoryId}
           />
         </DataProvider>
       ) : (

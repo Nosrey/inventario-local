@@ -118,4 +118,30 @@ describe('currency utilities', () => {
     expect(split.bsRest).toBe(0);
     expect(formatSplitUsdBs(split.usdInt, split.bsRest)).toBe('$10');
   });
+
+  test('snaps near-whole USD amounts so $8.00 never displays as "$7 + 944 Bs."', () => {
+    // Real user screenshot case: 7.576 Bs at BCV 947.40 -> 7.9966 USD -> $8.00 and "$8"
+    const split = splitBsIntoUsdAndBs(7576, 947.4);
+    expect(split.usdExact).toBe(8);
+    expect(split.usdInt).toBe(8);
+    expect(split.bsRest).toBe(0);
+    expect(formatSplitUsdBs(split.usdInt, split.bsRest)).toBe('$8');
+
+    // Tiny sliver above whole dollar (7581 Bs = $8 + 2 Bs) snaps cleanly to $8
+    const splitOver = splitBsIntoUsdAndBs(7581, 947.4);
+    expect(splitOver.usdInt).toBe(8);
+    expect(splitOver.bsRest).toBe(0);
+  });
+
+  test('supports direct per-item Bs override and exact discountBsOverride in calculateCartTotals', () => {
+    const cart = [{ docId: 'p1', price: 4, customBs: 4100, quantity: 1 }];
+    const t1 = calculateCartTotals(cart, 947.4, 1075, 0);
+    expect(t1.bs).toBe(4100);
+
+    // Client pays 4000 out of 4100 -> exact discountBsOverride = 100
+    const t2 = calculateCartTotals(cart, 947.4, 1075, 0, 100);
+    expect(t2.bs).toBe(4000);
+    expect(t2.discountBs).toBe(100);
+    expect(t2.discountPercent).toBe(2.44);
+  });
 });

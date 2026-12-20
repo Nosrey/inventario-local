@@ -3,6 +3,10 @@ import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { useData } from '../../context/DataProvider.jsx';
 import { calculateAmounts, formatBs, formatUSD, safeNumber } from '../../utils/currency';
+import {
+  DEFAULT_HIDE_OUT_OF_STOCK_DAYS,
+  isProductHiddenByOutOfStockAge,
+} from '../../utils/inventoryActions';
 import ExcelImporter from './ExcelImporter.js';
 import './Settings.css';
 
@@ -40,7 +44,7 @@ function parseRateInput(raw) {
 }
 
 function Settings({ user }) {
-  const { isOnline } = useData();
+  const { isOnline, products, inventories } = useData();
 
   useEffect(() => {
     document.body.classList.add('app-theme-active');
@@ -71,7 +75,12 @@ function Settings({ user }) {
     dolarBCV: null,
     dolarParalelo: null,
     dolarMercadoNegro: null,
+    catalogHideOutOfStockDays: null,
   });
+
+  const [catalogHideDays, setCatalogHideDays] = useState(String(DEFAULT_HIDE_OUT_OF_STOCK_DAYS));
+  const [savedCatalogHideDays, setSavedCatalogHideDays] = useState(String(DEFAULT_HIDE_OUT_OF_STOCK_DAYS));
+  const [isSavingCatalog, setIsSavingCatalog] = useState(false);
 
   const [savedUsername, setSavedUsername] = useState('');
   const [savedAppSettings, setSavedAppSettings] = useState({
@@ -147,11 +156,20 @@ function Settings({ user }) {
           };
           setAppSettings(newAppSettings);
           setSavedAppSettings(newAppSettings);
+          const loadedHideDays =
+            data.catalogHideOutOfStockDays !== undefined && data.catalogHideOutOfStockDays !== null
+              ? String(Math.max(0, Math.trunc(Number(data.catalogHideOutOfStockDays) || 0)))
+              : String(DEFAULT_HIDE_OUT_OF_STOCK_DAYS);
+          setCatalogHideDays(loadedHideDays);
+          setSavedCatalogHideDays(loadedHideDays);
           setLastEdited((prev) => ({
             ...prev,
             dolarBCV: data.dolarBCVLastEdited?.toDate ? data.dolarBCVLastEdited.toDate() : null,
             dolarParalelo: data.dolarParaleloLastEdited?.toDate ? data.dolarParaleloLastEdited.toDate() : null,
             dolarMercadoNegro: data.dolarMercadoNegroLastEdited?.toDate ? data.dolarMercadoNegroLastEdited.toDate() : null,
+            catalogHideOutOfStockDays: data.catalogHideOutOfStockDaysLastEdited?.toDate
+              ? data.catalogHideOutOfStockDaysLastEdited.toDate()
+              : null,
           }));
         }
       } catch (err) {
@@ -167,6 +185,29 @@ function Settings({ user }) {
 
   // --- Detección de cambios sin guardar ---
   const hasUserChanges = username.trim() !== savedUsername.trim();
+  const hasCatalogChanges = String(catalogHideDays).trim() !== String(savedCatalogHideDays).trim();
+
+  const catalogHidePreview = useMemo(() => {
+    const parsedDays = Math.max(0, Math.trunc(Number(catalogHideDays)));
+    const validDays = catalogHideDays.trim() !== '' && Number.isFinite(parsedDays) ? parsedDays : 0;
+    let totalZeroStock = 0;
+    let hiddenCount = 0;
+    const now = Date.now();
+    for (const p of products || []) {
+      const docId = p.docId || String(p.id);
+      const totalStock = (inventories || []).reduce(
+        (acc, inv) => acc + (Number(inv?.products?.[docId]?.quantity) || 0),
+        0
+      );
+      if (totalStock <= 0) {
+        totalZeroStock += 1;
+        if (isProductHiddenByOutOfStockAge(p, totalStock, validDays, now)) {
+          hiddenCount += 1;
+        }
+      }
+    }
+    return { validDays, totalZeroStock, hiddenCount };
+  }, [catalogHideDays, products, inventories]);
 
   const ratesChangeInfo = useMemo(() => {
     const keys = ['dolarBCV', 'dolarParalelo', 'dolarMercadoNegro'];
@@ -304,6 +345,52 @@ function Settings({ user }) {
       showNotification('Error al guardar las tasas de cambio.', 'error', 4500);
     } finally {
       setIsSavingRates(false);
+    }
+  };
+
+  // --- Guardar regla del catálogo público ---
+  const handleCatalogSettingsSave = async (e) => {
+    e.preventDefault();
+    if (!hasCatalogChanges) {
+      showNotification('No hay cambios pendientes en la configuración del catálogo.', 'info');
+      return;
+    }
+    if (!isOnline) {
+      showNotification('Sin conexión: necesitas internet para actualizar el catálogo público.', 'error', 4500);
+      return;
+    }
+    const cleaned = String(catalogHideDays).trim();
+    const parsed = cleaned === '' ? 0 : Math.trunc(Number(cleaned));
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 3650) {
+      showNotification('Ingresa un número de días válido entre 0 y 3650.', 'error', 4500);
+      return;
+    }
+    setIsSavingCatalog(true);
+    try {
+      await setDoc(
+        doc(db, 'settings', 'main'),
+        {
+          catalogHideOutOfStockDays: parsed,
+          catalogHideOutOfStockDaysLastEdited: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      const normalized = String(parsed);
+      setCatalogHideDays(normalized);
+      setSavedCatalogHideDays(normalized);
+      setLastEdited((prev) => ({ ...prev, catalogHideOutOfStockDays: new Date() }));
+      showNotification(
+        parsed === 0
+          ? 'Regla desactivada: el catálogo mostrará todos los productos.'
+          : `Catálogo actualizado: se ocultarán productos con ${parsed} días o más sin stock.`,
+        'success',
+        4000
+      );
+    } catch (err) {
+      console.error('Error guardando configuración del catálogo:', err);
+      showNotification('No se pudo guardar la configuración del catálogo.', 'error', 4500);
+    } finally {
+      setIsSavingCatalog(false);
     }
   };
 
@@ -502,6 +589,93 @@ function Settings({ user }) {
                       aria-busy={isSavingRates}
                     >
                       {isSavingRates ? 'Guardando tasas…' : 'Guardar tasas'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* 1b. Catálogo Público (solo accessLevel >= 3) */}
+              {accessLevel >= 3 && (
+                <form className="settings-card" onSubmit={handleCatalogSettingsSave}>
+                  <div className="settings-card-head">
+                    <div>
+                      <h3>Catálogo Público</h3>
+                      <p>Controla qué productos agotados dejan de mostrarse a los clientes en la web pública.</p>
+                    </div>
+                    {hasCatalogChanges && (
+                      <span className="settings-dirty-pill">Sin guardar</span>
+                    )}
+                  </div>
+
+                  <div className="settings-catalog-row">
+                    <label className="settings-field">
+                      <span className="settings-field-label">Ocultar productos agotados tras</span>
+                      <div className="settings-input-affix">
+                        <input
+                          type="number"
+                          min={0}
+                          max={3650}
+                          step={1}
+                          inputMode="numeric"
+                          id="catalogHideOutOfStockDays"
+                          value={catalogHideDays}
+                          onChange={(e) => setCatalogHideDays(e.target.value.replace(/[^0-9]/g, ''))}
+                        />
+                        <span className="settings-suffix">días</span>
+                      </div>
+                      {lastEdited.catalogHideOutOfStockDays && (
+                        <small className="settings-meta-time">
+                          Actualizado: {formatDateTime(lastEdited.catalogHideOutOfStockDays)}
+                        </small>
+                      )}
+                    </label>
+
+                    <div className="settings-catalog-presets">
+                      <span className="settings-field-label">Atajos rápidos</span>
+                      <div className="settings-preset-chips">
+                        {[
+                          { d: '30', label: '30 días' },
+                          { d: '45', label: '45 días' },
+                          { d: '60', label: '60 días' },
+                          { d: '90', label: '90 días' },
+                          { d: '0', label: 'Desactivar (0)' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.d}
+                            type="button"
+                            className={`settings-preset-chip${catalogHideDays === opt.d ? ' active' : ''}`}
+                            onClick={() => setCatalogHideDays(opt.d)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="settings-catalog-preview">
+                    {catalogHidePreview.validDays === 0 ? (
+                      <span>
+                        Regla desactivada: los <strong>{catalogHidePreview.totalZeroStock}</strong> productos sin stock seguirán visibles como &ldquo;Agotado&rdquo; en el catálogo.
+                      </span>
+                    ) : (
+                      <span>
+                        Con <strong>{catalogHidePreview.validDays} días</strong>, se ocultarían{' '}
+                        <strong>{catalogHidePreview.hiddenCount}</strong> de{' '}
+                        <strong>{catalogHidePreview.totalZeroStock}</strong> productos agotados en el catálogo público.
+                        En Inventario y Caja siempre siguen visibles, y al reponer stock reaparecen automáticamente.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="settings-card-footer">
+                    <button
+                      type="submit"
+                      className="settings-primary-btn"
+                      disabled={isSavingCatalog || !hasCatalogChanges}
+                      aria-busy={isSavingCatalog}
+                    >
+                      {isSavingCatalog ? 'Guardando…' : 'Guardar regla del catálogo'}
                     </button>
                   </div>
                 </form>

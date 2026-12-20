@@ -201,6 +201,19 @@ export const commitSaleToFirestore = async (
       tx.set(inventoryDocRef, { products: productsInit, updatedAt: timestampFn() }, { merge: true });
     }
 
+    // Track exact moment a product reaches 0 total stock across all inventories
+    if (saleRecord.otherStockByProduct && typeof saleRecord.otherStockByProduct === 'object') {
+      for (const [pid, totalQty] of Object.entries(qtyByProduct)) {
+        const before = Number(invProducts?.[pid]?.quantity) || 0;
+        const afterInInv = before - totalQty;
+        const otherStock = Math.max(0, Number(saleRecord.otherStockByProduct[pid]) || 0);
+        if (afterInInv <= 0 && otherStock <= 0) {
+          const prodRef = docFn(db, 'products', pid);
+          tx.update(prodRef, { outOfStockSince: timestampFn() });
+        }
+      }
+    }
+
     tx.set(saleRef, {
       id: saleRecord.saleId,
       soldAt: timestampFn(),

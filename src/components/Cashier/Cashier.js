@@ -209,6 +209,9 @@ function Cashier({ user }) {
     const [todayLoading, setTodayLoading] = useState(false);
     const [todaySales, setTodaySales] = useState([]);
     const [todayError, setTodayError] = useState('');
+    const [todayModalTab, setTodayModalTab] = useState('summary'); // 'summary' | 'pago_movil'
+    const [todayPmSearch, setTodayPmSearch] = useState('');
+    const [paidLessConfirm, setPaidLessConfirm] = useState(null);
 
     // Preferences
     const [prefUseSmartProductSearch, setPrefUseSmartProductSearch] = useState(false);
@@ -237,6 +240,7 @@ function Cashier({ user }) {
 
     // Inline editing maps scoped by `${tabId}:${docId}` so edits never bleed across tabs
     const [priceEditMap, setPriceEditMap] = useState({});
+    const [bsPriceEditMap, setBsPriceEditMap] = useState({});
     const [qtyEditMap, setQtyEditMap] = useState({});
     const [customDiscountInput, setCustomDiscountInput] = useState('');
 
@@ -793,6 +797,29 @@ function Cashier({ user }) {
                 return {
                     ...i,
                     price: newPrice,
+                    customBs: null,
+                    customPrice: true,
+                };
+            })
+        );
+    };
+
+    const handleBsPriceChange = (docId, raw) => {
+        const cleaned = String(raw).replace(/[^0-9.,]/g, '').replace(',', '.').trim();
+        const num = cleaned === '' ? 0 : parseFloat(cleaned);
+        if (cleaned !== '' && (!Number.isFinite(num) || num < 0)) return;
+
+        const par = Number(appSettings.dolarParalelo) || 0;
+        const nextBs = cleaned === '' ? 0 : Math.max(0, Math.round(num));
+
+        setCurrentTabCart((curr) =>
+            curr.map((i) => {
+                if (i.docId !== docId) return i;
+                const nextBasePrice = par > 0 ? to2(nextBs / par) : i.price;
+                return {
+                    ...i,
+                    price: nextBasePrice,
+                    customBs: nextBs,
                     customPrice: true,
                 };
             })
@@ -811,6 +838,18 @@ function Cashier({ user }) {
         });
     };
 
+    const commitBsPriceEdit = (docId) => {
+        const mapKey = `${activeTabId}:${docId}`;
+        const raw = bsPriceEditMap[mapKey];
+        if (raw === undefined) return;
+        handleBsPriceChange(docId, raw);
+        setBsPriceEditMap((prev) => {
+            const next = { ...prev };
+            delete next[mapKey];
+            return next;
+        });
+    };
+
     const resetUnitPrice = (docId) => {
         setCurrentTabCart((curr) =>
             curr.map((i) => {
@@ -819,6 +858,7 @@ function Cashier({ user }) {
                 return {
                     ...i,
                     price: to2(base),
+                    customBs: null,
                     customPrice: false,
                 };
             })
@@ -920,7 +960,8 @@ function Cashier({ user }) {
     }, [pendingSales, showNotification]);
 
     // Confirm sale — offline-safe, idempotent, zero double-clicks, zero tab leakage
-    const handleConfirmSale = async () => {
+    const handleConfirmSale = async (options = {}) => {
+        const { forceDiscountBsOverride = null, skipPaidLessCheck = false } = options || {};
         if (processingRef.current || isProcessingSale) return;
 
         const saleTabId = activeTabId;
@@ -964,7 +1005,8 @@ function Cashier({ user }) {
             validCart,
             appSettings.dolarBCV,
             appSettings.dolarParalelo,
-            tabSnapshot.discountPercent
+            forceDiscountBsOverride !== null ? 0 : tabSnapshot.discountPercent,
+            forceDiscountBsOverride
         );
         const tabMultiSummary = summarizePaymentLines(
             tabSnapshot.paymentLines || [],
@@ -978,7 +1020,49 @@ function Cashier({ user }) {
                 return;
             }
             if (!tabMultiSummary.isCovered) {
+                if (!skipPaidLessCheck && tabMultiSummary.paidBs > 0 && tabMultiSummary.remainingBs > 0) {
+                    const totalDiscountBs = Math.max(0, tabTotalsCheck.subtotalBs - tabMultiSummary.paidBs);
+                    const pct = tabTotalsCheck.subtotalBs > 0
+                        ? to2((totalDiscountBs / tabTotalsCheck.subtotalBs) * 100)
+                        : 0;
+                    setPaidLessConfirm({
+                        source: 'mixto',
+                        paidBs: tabMultiSummary.paidBs,
+                        currentTotalBs: tabTotalsCheck.bs,
+                        subtotalBs: tabTotalsCheck.subtotalBs,
+                        diffBs: tabMultiSummary.remainingBs,
+                        totalDiscountBs,
+                        discountPercent: pct,
+                    });
+                    return;
+                }
                 showNotification(`Faltan ${formatBs(tabMultiSummary.remainingBs)} por cubrir. Si quedará pendiente, usa "Deuda / Fiar".`, 'error', 5500);
+                return;
+            }
+        }
+
+        // Si en venta simple el cajero anotó un pago menor en la calculadora, pedir confirmación para aplicar descuento real
+        if (!isDebtSale && !isMixtoSale && !skipPaidLessCheck && forceDiscountBsOverride === null) {
+            const preChange = calculatePaymentChange({
+                totalBs: tabTotalsCheck.bs,
+                bcvRate: appSettings.dolarBCV,
+                tenderUsd: tabSnapshot.tenderUsd,
+                tenderBs: tabSnapshot.tenderBs,
+            });
+            if (preChange.hasInput && preChange.status === 'remaining' && preChange.paidTotalBs > 0 && preChange.remainingBs > 0) {
+                const totalDiscountBs = Math.max(0, tabTotalsCheck.subtotalBs - preChange.paidTotalBs);
+                const pct = tabTotalsCheck.subtotalBs > 0
+                    ? to2((totalDiscountBs / tabTotalsCheck.subtotalBs) * 100)
+                    : 0;
+                setPaidLessConfirm({
+                    source: 'single',
+                    paidBs: preChange.paidTotalBs,
+                    currentTotalBs: tabTotalsCheck.bs,
+                    subtotalBs: tabTotalsCheck.subtotalBs,
+                    diffBs: preChange.remainingBs,
+                    totalDiscountBs,
+                    discountPercent: pct,
+                });
                 return;
             }
         }
@@ -1018,11 +1102,20 @@ function Cashier({ user }) {
 
             const items = validCart.map((item) => {
                 const unit = calculateAmounts(item.price, appSettings.dolarBCV, appSettings.dolarParalelo);
-                const unitPriceBsRounded = Math.max(0, Math.round(unit.bs));
+                const hasCustomBs =
+                    item.customBs !== undefined &&
+                    item.customBs !== null &&
+                    String(item.customBs).trim() !== '';
+                const unitPriceBsRounded = hasCustomBs
+                    ? Math.max(0, Math.round(Number(item.customBs) || 0))
+                    : Math.max(0, Math.round(unit.bs));
                 const subtotalBs = Math.max(0, Math.round(unitPriceBsRounded * Number(item.quantity)));
                 const subtotalUsdAdjusted = appSettings.dolarBCV > 0
                     ? to2(subtotalBs / appSettings.dolarBCV)
                     : to2(item.price * Number(item.quantity));
+                const unitUsdAdjusted = appSettings.dolarBCV > 0
+                    ? to2(unitPriceBsRounded / appSettings.dolarBCV)
+                    : to2(unit.usdAdjusted);
                 return {
                     productDocId: item.docId,
                     productId: item.id ?? null,
@@ -1031,7 +1124,7 @@ function Cashier({ user }) {
                     unitPriceUSD: to2(item.price),
                     ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
                     unitPriceBs: unitPriceBsRounded,
-                    unitPriceUsdAdjusted: to2(unit.usdAdjusted),
+                    unitPriceUsdAdjusted: unitUsdAdjusted,
                     subtotalBs,
                     subtotalUsdAdjusted,
                 };
@@ -1080,12 +1173,13 @@ function Cashier({ user }) {
             // --- FLUJO NORMAL O MULTI-PAGO ---
             let finalPaymentMethod = tabSnapshot.paymentMethod;
             let finalPayments = [];
-            let finalPaymentRef = tabSnapshot.paymentRef?.trim() || '';
+            // Solo Pago móvil lleva número de referencia
+            let finalPaymentRef = finalPaymentMethod === 'pago_movil' ? (tabSnapshot.paymentRef?.trim() || '') : '';
 
             if (isMixtoSale) {
                 finalPayments = tabMultiSummary.normalized;
                 finalPaymentMethod = tabMultiSummary.resolvedMethod || 'mixto';
-                finalPaymentRef = [finalPaymentRef, tabMultiSummary.combinedRef].filter(Boolean).join(' / ');
+                finalPaymentRef = tabMultiSummary.combinedRef || '';
             } else {
                 const cur = getMethodCurrency(finalPaymentMethod);
                 finalPayments = [{
@@ -1116,6 +1210,16 @@ function Cashier({ user }) {
                 tabSnapshot.notes ? tabSnapshot.notes.trim() : '',
             ].filter(Boolean).join(' · ');
 
+            const otherStockByProduct = {};
+            for (const item of items) {
+                const pid = item.productDocId;
+                if (!pid) continue;
+                otherStockByProduct[pid] = (inventories || []).reduce((acc, inv) => {
+                    if (!inv || inv.id === activeInventoryId) return acc;
+                    return acc + Math.max(0, Number(inv.products?.[pid]?.quantity) || 0);
+                }, 0);
+            }
+
             const saleRecord = {
                 saleId,
                 createdAt: Date.now(),
@@ -1123,6 +1227,7 @@ function Cashier({ user }) {
                 userId: user?.uid || null,
                 inventoryId: activeInventoryId,
                 inventoryName: activeInv.name || '',
+                otherStockByProduct,
                 customer: {
                     name: tabSnapshot.customer?.name?.trim() || '',
                     phone: tabSnapshot.customer?.phone?.trim() || '',
@@ -1252,11 +1357,31 @@ function Cashier({ user }) {
 
         const list = Array.from(byId.values());
         const byMethod = {};
+        const pagoMovilEntries = [];
         let totalBs = 0;
         let totalUsd = 0;
         let totalItems = 0;
         let debtSalesCount = 0;
         let debtPaymentsCount = 0;
+
+        const formatTimeShort = (ts) => {
+            try {
+                const d = ts?.toDate ? ts.toDate() : new Date(ts);
+                if (isNaN(d.getTime())) return '—';
+                return d.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', hour12: true });
+            } catch {
+                return '—';
+            }
+        };
+
+        const getTimeMs = (s) => {
+            const raw = s.soldAt || s.soldAtISO || s.createdAt || s.queuedAt;
+            if (!raw) return 0;
+            if (raw.toMillis) return raw.toMillis();
+            if (raw.toDate) return raw.toDate().getTime();
+            const parsed = new Date(raw).getTime();
+            return Number.isFinite(parsed) ? parsed : 0;
+        };
 
         for (const s of list) {
             const bs = Number(s.totals?.bs) || 0;
@@ -1268,16 +1393,26 @@ function Cashier({ user }) {
                 debtSalesCount += 1;
                 continue;
             }
-            if (s.paymentMethod === 'debt_payment' || s.recordType === 'debt_payment') {
+            const isDebtPayment = s.paymentMethod === 'debt_payment' || s.recordType === 'debt_payment';
+            if (isDebtPayment) {
                 debtPaymentsCount += 1;
             }
 
             totalBs += bs;
             totalUsd += usd;
 
+            const timeMs = getTimeMs(s);
+            const timeLabel = formatTimeShort(s.soldAt || s.soldAtISO || s.createdAt || s.queuedAt);
+            const customerName = s.customer?.name || '';
+            const itemsSummary = isDebtPayment
+                ? (s.notes || 'Abono a deuda')
+                : (Array.isArray(s.items) && s.items.length > 0
+                    ? s.items.slice(0, 2).map((it) => `${it.quantity}× ${it.name}`).join(', ') + (s.items.length > 2 ? ` (+${s.items.length - 2})` : '')
+                    : '');
+
             // If detailed payments[] exist (multi-payment or debt payment), attribute each slice to its real method
             if (Array.isArray(s.payments) && s.payments.length > 0) {
-                for (const p of s.payments) {
+                s.payments.forEach((p, idx) => {
                     const pm = p.method || 'otro';
                     const pBs = Number(p.amountBs) || 0;
                     const pUsd = Number(p.amountUsd) || 0;
@@ -1285,15 +1420,50 @@ function Cashier({ user }) {
                     byMethod[pm].count += 1;
                     byMethod[pm].bs += pBs;
                     byMethod[pm].usd += pUsd;
-                }
+
+                    if (pm === 'pago_movil' && pBs > 0) {
+                        pagoMovilEntries.push({
+                            key: `${s.id}_${idx}`,
+                            saleId: s.id,
+                            timeMs,
+                            timeLabel,
+                            ref: String(p.ref || s.paymentRef || '').trim(),
+                            amountBs: pBs,
+                            amountUsd: pUsd,
+                            sourceLabel: isDebtPayment ? 'Abono deuda' : (s.payments.length > 1 ? 'Mixto' : 'Venta'),
+                            customerName,
+                            itemsSummary,
+                            pending: !!s._pending,
+                        });
+                    }
+                });
             } else {
                 const m = s.paymentMethod || 'otro';
                 if (!byMethod[m]) byMethod[m] = { count: 0, bs: 0, usd: 0 };
                 byMethod[m].count += 1;
                 byMethod[m].bs += bs;
                 byMethod[m].usd += usd;
+
+                if (m === 'pago_movil' && bs > 0) {
+                    pagoMovilEntries.push({
+                        key: s.id,
+                        saleId: s.id,
+                        timeMs,
+                        timeLabel,
+                        ref: String(s.paymentRef || '').trim(),
+                        amountBs: bs,
+                        amountUsd: usd,
+                        sourceLabel: 'Venta',
+                        customerName,
+                        itemsSummary,
+                        pending: !!s._pending,
+                    });
+                }
             }
         }
+
+        pagoMovilEntries.sort((a, b) => b.timeMs - a.timeMs);
+        const pagoMovilTotalBs = pagoMovilEntries.reduce((sum, e) => sum + e.amountBs, 0);
 
         return {
             salesCount: list.filter((s) => s.paymentMethod !== 'debt_payment' && s.recordType !== 'debt_payment').length,
@@ -1304,6 +1474,8 @@ function Cashier({ user }) {
             totalUsd: to2(totalUsd),
             totalItems,
             byMethod,
+            pagoMovilEntries,
+            pagoMovilTotalBs,
         };
     }, [todaySales, pendingSales]);
 
@@ -1478,7 +1650,16 @@ function Cashier({ user }) {
                                     )}
                                     {cart.map((item) => {
                                         const unitCalc = calculateAmounts(item.price, appSettings.dolarBCV, appSettings.dolarParalelo);
-                                        const unitPriceBsRounded = Math.max(0, Math.round(unitCalc.bs));
+                                        const hasCustomBs =
+                                            item.customBs !== undefined &&
+                                            item.customBs !== null &&
+                                            String(item.customBs).trim() !== '';
+                                        const unitPriceBsRounded = hasCustomBs
+                                            ? Math.max(0, Math.round(Number(item.customBs) || 0))
+                                            : Math.max(0, Math.round(unitCalc.bs));
+                                        const unitUsdDisplay = hasCustomBs && appSettings.dolarBCV > 0
+                                            ? to2(unitPriceBsRounded / appSettings.dolarBCV)
+                                            : to2(unitCalc.usdAdjusted);
                                         const subtotalBsRounded = Math.max(0, Math.round(unitPriceBsRounded * (Number(item.quantity) || 0)));
                                         const subtotalUsdDisplay = appSettings.dolarBCV > 0
                                             ? to2(subtotalBsRounded / appSettings.dolarBCV)
@@ -1524,7 +1705,7 @@ function Cashier({ user }) {
                                                                 pattern="[0-9.,]*"
                                                                 value={
                                                                     priceEditMap[priceKey] ??
-                                                                    String(to2(unitCalc.usdAdjusted))
+                                                                    String(unitUsdDisplay)
                                                                 }
                                                                 onChange={(e) =>
                                                                     setPriceEditMap((prev) => ({ ...prev, [priceKey]: e.target.value }))
@@ -1544,7 +1725,7 @@ function Cashier({ user }) {
                                                                 aria-label={`Precio unitario USD ajustado de ${item.name}`}
                                                             />
                                                             <span className="suffix">USD</span>
-                                                            {item.customPrice && item.basePrice !== item.price && (
+                                                            {item.customPrice && (
                                                                 <button
                                                                     type="button"
                                                                     className="reset-price-btn"
@@ -1556,7 +1737,36 @@ function Cashier({ user }) {
                                                             )}
                                                         </label>
                                                     </div>
-                                                    <small className="price-bs-hint">{formatBs(unitPriceBsRounded)}</small>
+                                                    <label className="unit-price-editor is-bs-editor">
+                                                        <input
+                                                            type="text"
+                                                            inputMode="numeric"
+                                                            pattern="[0-9]*"
+                                                            value={
+                                                                bsPriceEditMap[priceKey] ??
+                                                                String(unitPriceBsRounded)
+                                                            }
+                                                            onChange={(e) => {
+                                                                const digits = e.target.value.replace(/[^\d]/g, '');
+                                                                setBsPriceEditMap((prev) => ({ ...prev, [priceKey]: digits }));
+                                                            }}
+                                                            onFocus={(e) => e.target.select()}
+                                                            onBlur={() => commitBsPriceEdit(item.docId)}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter') {
+                                                                    e.currentTarget.blur();
+                                                                } else if (e.key === 'Escape') {
+                                                                    setBsPriceEditMap((prev) => {
+                                                                        const next = { ...prev };
+                                                                        delete next[priceKey];
+                                                                        return next;
+                                                                    });
+                                                                }
+                                                            }}
+                                                            aria-label={`Precio unitario en bolívares de ${item.name}`}
+                                                        />
+                                                        <span className="suffix">Bs.</span>
+                                                    </label>
                                                 </div>
 
                                                 <div className="cart-cell quantity" data-label="Cant.">
@@ -1834,10 +2044,10 @@ function Cashier({ user }) {
                                             </div>
                                         )}
 
-                                        {activePaymentMethod !== 'mixto' && activePaymentMethod !== 'debt' && (
+                                        {activePaymentMethod === 'pago_movil' && (
                                             <div className="checkout-notes-grid">
                                                 <label>
-                                                    <span>Ref. / Código (Pago móvil, Punto…)</span>
+                                                    <span>Ref. / Código (Pago móvil)</span>
                                                     <input
                                                         type="text"
                                                         placeholder="Ej. 1234"
@@ -1859,9 +2069,9 @@ function Cashier({ user }) {
                                             </div>
                                         )}
 
-                                        {(activePaymentMethod === 'mixto' || activePaymentMethod === 'debt') && (
+                                        {activePaymentMethod !== 'pago_movil' && (
                                             <label>
-                                                <span>Notas generales (opcional)</span>
+                                                <span>Notas de la venta (opcional)</span>
                                                 <input
                                                     type="text"
                                                     placeholder="Observación rápida"
@@ -1936,125 +2146,164 @@ function Cashier({ user }) {
                                         </div>
                                     </div>
 
-                                    {/* Columna 2: Calculadora de Vuelto ($ billetes + Bs) + Confirmar Venta */}
+                                    {/* Columna 2: Calculadora de Vuelto (solo en pago simple) + Confirmar Venta */}
                                     <div className="checkout-card change-card">
-                                        <div className="change-card-header">
-                                            <div>
-                                                <h3>Calculadora de pago / vuelto</h3>
-                                                {appSettings.dolarBCV > 0 && (
-                                                    <small className="change-rate-tag">
-                                                        Tasa BCV: {appSettings.dolarBCV.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.
-                                                    </small>
-                                                )}
+                                        {activePaymentMethod === 'mixto' || activePaymentMethod === 'debt' ? (
+                                            <div className="change-multi-summary">
+                                                <h3>{activePaymentMethod === 'debt' ? 'Resumen de la deuda' : 'Resumen del pago en partes'}</h3>
+                                                <div className="change-summary-rows">
+                                                    <div>
+                                                        <span>Total de la venta</span>
+                                                        <strong>{formatBs(totals.bs)}</strong>
+                                                    </div>
+                                                    <div>
+                                                        <span>{activePaymentMethod === 'debt' ? 'Abono inicial hoy' : 'Total recibido'}</span>
+                                                        <strong>{formatBs(multiPaySummary.paidBs)}</strong>
+                                                    </div>
+                                                    {activePaymentMethod === 'debt' ? (
+                                                        <div>
+                                                            <span>Queda debiendo</span>
+                                                            <strong>{formatBs(Math.max(0, totals.bs - multiPaySummary.paidBs))}</strong>
+                                                        </div>
+                                                    ) : multiPaySummary.changeBs > 0 ? (
+                                                        <div>
+                                                            <span>Vuelto a entregar</span>
+                                                            <strong>{formatBs(multiPaySummary.changeBs)}</strong>
+                                                        </div>
+                                                    ) : multiPaySummary.remainingBs > 0 ? (
+                                                        <div>
+                                                            <span>Falta por cubrir</span>
+                                                            <strong>{formatBs(multiPaySummary.remainingBs)}</strong>
+                                                        </div>
+                                                    ) : null}
+                                                </div>
+                                                <small className="change-hint">
+                                                    {activePaymentMethod === 'debt'
+                                                        ? 'Los montos se controlan directamente en el desglose de abono a la izquierda.'
+                                                        : 'Los montos y el vuelto se calculan directamente en el desglose de Varios (2+) a la izquierda.'}
+                                                </small>
                                             </div>
-                                            {(activeTenderUsd || activeTenderBs) && (
-                                                <button
-                                                    type="button"
-                                                    className="change-clear-btn"
-                                                    onClick={() => updateActiveTab({ tenderUsd: '', tenderBs: '' })}
-                                                >
-                                                    Limpiar
-                                                </button>
-                                            )}
-                                        </div>
-
-                                        <div className="change-inputs">
-                                            <label>
-                                                <span>Cliente entrega ($)</span>
-                                                <div className="currency-input-wrap">
-                                                    <span className="prefix">$</span>
-                                                    <input
-                                                        type="text"
-                                                        inputMode="decimal"
-                                                        placeholder="0"
-                                                        value={activeTenderUsd ?? ''}
-                                                        onChange={(e) => {
-                                                            const clean = e.target.value.replace(/[^0-9.,]/g, '');
-                                                            updateActiveTab({ tenderUsd: clean });
-                                                        }}
-                                                    />
+                                        ) : (
+                                            <>
+                                                <div className="change-card-header">
+                                                    <div>
+                                                        <h3>Calculadora de pago / vuelto</h3>
+                                                        {appSettings.dolarBCV > 0 && (
+                                                            <small className="change-rate-tag">
+                                                                Tasa BCV: {appSettings.dolarBCV.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.
+                                                            </small>
+                                                        )}
+                                                    </div>
+                                                    {(activeTenderUsd || activeTenderBs) && (
+                                                        <button
+                                                            type="button"
+                                                            className="change-clear-btn"
+                                                            onClick={() => updateActiveTab({ tenderUsd: '', tenderBs: '' })}
+                                                        >
+                                                            Limpiar
+                                                        </button>
+                                                    )}
                                                 </div>
-                                            </label>
-                                            <label>
-                                                <span>Cliente entrega (Bs.)</span>
-                                                <div className="currency-input-wrap">
-                                                    <input
-                                                        type="text"
-                                                        inputMode="decimal"
-                                                        placeholder="0"
-                                                        value={activeTenderBs ?? ''}
-                                                        onChange={(e) => {
-                                                            const clean = e.target.value.replace(/[^0-9.,]/g, '');
-                                                            updateActiveTab({ tenderBs: clean });
-                                                        }}
-                                                    />
-                                                    <span className="suffix">Bs.</span>
-                                                </div>
-                                            </label>
-                                        </div>
 
-                                        {cart.length > 0 && changeInfo.hasInput && (
-                                            <div className={`change-result is-${changeInfo.status}`}>
-                                                {changeInfo.status === 'exact' && (
-                                                    <div className="change-result-main">
-                                                        <span>Pago exacto</span>
-                                                        <strong>0 Bs. ✓</strong>
+                                                <div className="change-inputs">
+                                                    <label>
+                                                        <span>Cliente entrega ($)</span>
+                                                        <div className="currency-input-wrap">
+                                                            <span className="prefix">$</span>
+                                                            <input
+                                                                type="text"
+                                                                inputMode="decimal"
+                                                                placeholder="0"
+                                                                value={activeTenderUsd ?? ''}
+                                                                onChange={(e) => {
+                                                                    const clean = e.target.value.replace(/[^0-9.,]/g, '');
+                                                                    updateActiveTab({ tenderUsd: clean });
+                                                                }}
+                                                            />
+                                                        </div>
+                                                    </label>
+                                                    <label>
+                                                        <span>Cliente entrega (Bs.)</span>
+                                                        <div className="currency-input-wrap">
+                                                            <input
+                                                                type="text"
+                                                                inputMode="decimal"
+                                                                placeholder="0"
+                                                                value={activeTenderBs ?? ''}
+                                                                onChange={(e) => {
+                                                                    const clean = e.target.value.replace(/[^0-9.,]/g, '');
+                                                                    updateActiveTab({ tenderBs: clean });
+                                                                }}
+                                                            />
+                                                            <span className="suffix">Bs.</span>
+                                                        </div>
+                                                    </label>
+                                                </div>
+
+                                                {cart.length > 0 && changeInfo.hasInput && (
+                                                    <div className={`change-result is-${changeInfo.status}`}>
+                                                        {changeInfo.status === 'exact' && (
+                                                            <div className="change-result-main">
+                                                                <span>Pago exacto</span>
+                                                                <strong>0 Bs. ✓</strong>
+                                                            </div>
+                                                        )}
+
+                                                        {changeInfo.status === 'remaining' && (
+                                                            <>
+                                                                <div className="change-result-main">
+                                                                    <span>Falta por cobrar</span>
+                                                                    <strong>{formatBs(changeInfo.remainingBs)}</strong>
+                                                                </div>
+                                                                <div className="change-result-sub">
+                                                                    En billetes + Bs:{' '}
+                                                                    <strong>{formatSplitUsdBs(changeInfo.remainingUsdInt, changeInfo.remainingBsRest)}</strong>
+                                                                    {' '}({formatUSD(changeInfo.remainingUsdExact)})
+                                                                </div>
+                                                                <div className="change-result-math">
+                                                                    Total {formatBs(totals.bs)} − Entregado {formatBs(changeInfo.paidTotalBs)} = {formatBs(changeInfo.remainingBs)}
+                                                                    {changeInfo.remainingUsdInt > 0 && ` ($${changeInfo.remainingUsdInt} = ${formatBs(changeInfo.remainingUsdIntBs)})`}
+                                                                </div>
+                                                            </>
+                                                        )}
+
+                                                        {changeInfo.status === 'change' && (
+                                                            <>
+                                                                <div className="change-result-main">
+                                                                    <span>Vuelto a entregar</span>
+                                                                    <strong>{formatSplitUsdBs(changeInfo.changeUsdInt, changeInfo.changeBsRest)}</strong>
+                                                                </div>
+                                                                <div className="change-result-sub">
+                                                                    Todo en Bs: <strong>{formatBs(changeInfo.changeBs)}</strong>
+                                                                    {' '}({formatUSD(changeInfo.changeUsdExact)})
+                                                                </div>
+                                                                <div className="change-result-math">
+                                                                    Entregado {formatBs(changeInfo.paidTotalBs)} − Total {formatBs(totals.bs)} = {formatBs(changeInfo.changeBs)}
+                                                                    {changeInfo.changeUsdInt > 0 && ` ($${changeInfo.changeUsdInt} = ${formatBs(changeInfo.changeUsdIntBs)} + ${formatBs(changeInfo.changeBsRest)})`}
+                                                                </div>
+                                                            </>
+                                                        )}
                                                     </div>
                                                 )}
 
-                                                {changeInfo.status === 'remaining' && (
-                                                    <>
-                                                        <div className="change-result-main">
-                                                            <span>Falta por cobrar</span>
-                                                            <strong>{formatBs(changeInfo.remainingBs)}</strong>
-                                                        </div>
-                                                        <div className="change-result-sub">
-                                                            En billetes + Bs:{' '}
-                                                            <strong>{formatSplitUsdBs(changeInfo.remainingUsdInt, changeInfo.remainingBsRest)}</strong>
-                                                            {' '}({formatUSD(changeInfo.remainingUsdExact)})
-                                                        </div>
-                                                        <div className="change-result-math">
-                                                            Total {formatBs(totals.bs)} − Entregado {formatBs(changeInfo.paidTotalBs)} = {formatBs(changeInfo.remainingBs)}
-                                                            {changeInfo.remainingUsdInt > 0 && ` ($${changeInfo.remainingUsdInt} = ${formatBs(changeInfo.remainingUsdIntBs)})`}
-                                                        </div>
-                                                    </>
+                                                {cart.length > 0 && !changeInfo.hasInput && (
+                                                    <div className="change-hint">
+                                                        Escribe cuánto entrega el cliente en billetes <strong>$</strong> o en <strong>Bs.</strong> para ver el vuelto exacto sin centavos.
+                                                    </div>
                                                 )}
-
-                                                {changeInfo.status === 'change' && (
-                                                    <>
-                                                        <div className="change-result-main">
-                                                            <span>Vuelto a entregar</span>
-                                                            <strong>{formatSplitUsdBs(changeInfo.changeUsdInt, changeInfo.changeBsRest)}</strong>
-                                                        </div>
-                                                        <div className="change-result-sub">
-                                                            Todo en Bs: <strong>{formatBs(changeInfo.changeBs)}</strong>
-                                                            {' '}({formatUSD(changeInfo.changeUsdExact)})
-                                                        </div>
-                                                        <div className="change-result-math">
-                                                            Entregado {formatBs(changeInfo.paidTotalBs)} − Total {formatBs(totals.bs)} = {formatBs(changeInfo.changeBs)}
-                                                            {changeInfo.changeUsdInt > 0 && ` ($${changeInfo.changeUsdInt} = ${formatBs(changeInfo.changeUsdIntBs)} + ${formatBs(changeInfo.changeBsRest)})`}
-                                                        </div>
-                                                    </>
-                                                )}
-                                            </div>
-                                        )}
-
-                                        {cart.length > 0 && !changeInfo.hasInput && (
-                                            <div className="change-hint">
-                                                Escribe cuánto entrega el cliente en billetes <strong>$</strong> o en <strong>Bs.</strong> para ver el vuelto exacto sin centavos.
-                                            </div>
+                                            </>
                                         )}
 
                                         <div className="confirm-action-area">
                                             <button
                                                 type="button"
                                                 className={`confirm-btn confirm-btn-full${activePaymentMethod === 'debt' ? ' is-debt-confirm' : ''}`}
-                                                onClick={handleConfirmSale}
+                                                onClick={() => handleConfirmSale()}
                                                 disabled={
                                                     cart.length === 0 ||
                                                     isProcessingSale ||
                                                     !activePaymentMethod ||
-                                                    (activePaymentMethod === 'mixto' && !multiPaySummary.isCovered)
+                                                    (activePaymentMethod === 'mixto' && multiPaySummary.paidBs <= 0)
                                                 }
                                                 aria-busy={isProcessingSale}
                                                 title={!activePaymentMethod ? 'Selecciona un método de pago para confirmar' : ''}
@@ -2069,11 +2318,13 @@ function Cashier({ user }) {
                                                                 ? (multiPaySummary.paidBs > 0
                                                                     ? `Registrar Deuda (Abona ${formatBs(multiPaySummary.paidBs)})`
                                                                     : `Registrar Deuda (${formatBs(totals.bs)})`)
-                                                                : activePaymentMethod === 'mixto' && !multiPaySummary.isCovered
-                                                                    ? `Faltan ${formatBs(multiPaySummary.remainingBs)} por cubrir`
-                                                                    : !isOnline
-                                                                        ? `Guardar venta offline (${formatBs(totals.bs)})`
-                                                                        : `Confirmar Venta (${formatBs(totals.bs)})`}
+                                                                : activePaymentMethod === 'mixto' && multiPaySummary.paidBs <= 0
+                                                                    ? 'Ingresa los montos pagados'
+                                                                    : activePaymentMethod === 'mixto' && !multiPaySummary.isCovered
+                                                                        ? `Confirmar en ${formatBs(multiPaySummary.paidBs)} (faltan ${formatBs(multiPaySummary.remainingBs)})`
+                                                                        : !isOnline
+                                                                            ? `Guardar venta offline (${formatBs(totals.bs)})`
+                                                                            : `Confirmar Venta (${formatBs(totals.bs)})`}
                                             </button>
                                         </div>
                                     </div>
@@ -2108,7 +2359,53 @@ function Cashier({ user }) {
                 </div>
             )}
 
-            {/* Resumen de ventas de hoy */}
+            {/* Confirmar descuento automático cuando el cliente pagó menos del total */}
+            {paidLessConfirm && (
+                <div className="modal-backdrop" role="dialog" aria-modal="true" onMouseDown={(e) => { if (e.target === e.currentTarget) setPaidLessConfirm(null); }}>
+                    <div className="modal-card paid-less-modal-card">
+                        <h3>El cliente pagó menos del total</h3>
+                        <p>
+                            El total actual era <strong>{formatBs(paidLessConfirm.currentTotalBs)}</strong> y registraste que entregó{' '}
+                            <strong>{formatBs(paidLessConfirm.paidBs)}</strong> (diferencia de{' '}
+                            <strong>-{formatBs(paidLessConfirm.diffBs)}</strong>).
+                        </p>
+                        <div className="paid-less-highlight">
+                            ¿Aplicar un descuento real del <strong>{paidLessConfirm.discountPercent}%</strong> (-{formatBs(paidLessConfirm.totalDiscountBs)}) para registrar la venta exactamente en{' '}
+                            <strong>{formatBs(paidLessConfirm.paidBs)}</strong>?
+                        </div>
+                        <div className="modal-actions paid-less-actions">
+                            <button type="button" className="outline secondary" onClick={() => setPaidLessConfirm(null)}>
+                                Cancelar
+                            </button>
+                            {paidLessConfirm.source === 'single' && (
+                                <button
+                                    type="button"
+                                    className="outline secondary"
+                                    onClick={() => {
+                                        setPaidLessConfirm(null);
+                                        handleConfirmSale({ skipPaidLessCheck: true });
+                                    }}
+                                >
+                                    Cobrar {formatBs(paidLessConfirm.currentTotalBs)} sin ajustar
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="confirm-btn"
+                                onClick={() => {
+                                    const discBs = paidLessConfirm.totalDiscountBs;
+                                    setPaidLessConfirm(null);
+                                    handleConfirmSale({ forceDiscountBsOverride: discBs, skipPaidLessCheck: true });
+                                }}
+                            >
+                                Sí, aplicar -{paidLessConfirm.discountPercent}% y cobrar {formatBs(paidLessConfirm.paidBs)}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Resumen de ventas de hoy + Pago Móvil del Día */}
             {showTodayModal && (
                 <div className="modal-backdrop" role="dialog" aria-modal="true" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowTodayModal(false); }}>
                     <div className="modal-card today-modal-card">
@@ -2123,9 +2420,30 @@ function Cashier({ user }) {
                             <button type="button" className="today-close-x" onClick={() => setShowTodayModal(false)} aria-label="Cerrar">×</button>
                         </div>
 
+                        <div className="today-tabs" role="tablist">
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={todayModalTab === 'summary'}
+                                className={`today-tab-btn${todayModalTab === 'summary' ? ' is-active' : ''}`}
+                                onClick={() => setTodayModalTab('summary')}
+                            >
+                                Resumen general
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={todayModalTab === 'pago_movil'}
+                                className={`today-tab-btn${todayModalTab === 'pago_movil' ? ' is-active' : ''}`}
+                                onClick={() => setTodayModalTab('pago_movil')}
+                            >
+                                Pago Móvil ({todaySummary.pagoMovilEntries.length})
+                            </button>
+                        </div>
+
                         {todayLoading ? (
                             <p style={{ margin: '1rem 0' }}>Cargando ventas de hoy…</p>
-                        ) : (
+                        ) : todayModalTab === 'summary' ? (
                             <>
                                 {todayError && <p className="today-warning">{todayError}</p>}
                                 <div className="today-kpis">
@@ -2179,6 +2497,87 @@ function Cashier({ user }) {
                                     )}
                                 </div>
                             </>
+                        ) : (
+                            <div className="today-pm-panel">
+                                {todayError && <p className="today-warning">{todayError}</p>}
+                                <div className="today-pm-summary-bar">
+                                    <div>
+                                        <span>Total Pago Móvil hoy ({todaySummary.pagoMovilEntries.length})</span>
+                                        <strong>{formatBs(todaySummary.pagoMovilTotalBs)}</strong>
+                                    </div>
+                                    {todaySummary.pagoMovilEntries.length > 0 && (
+                                        <button
+                                            type="button"
+                                            className="today-pm-copy-btn"
+                                            onClick={async () => {
+                                                const lines = todaySummary.pagoMovilEntries.map((e, i) =>
+                                                    `${i + 1}. ${e.timeLabel} | Ref: ${e.ref || 'Sin ref'} | ${formatBs(e.amountBs)}${e.customerName ? ` | ${e.customerName}` : ''}`
+                                                );
+                                                lines.push(`TOTAL PAGO MÓVIL: ${formatBs(todaySummary.pagoMovilTotalBs)}`);
+                                                try {
+                                                    await navigator.clipboard.writeText(lines.join('\n'));
+                                                    showNotification('Lista de Pago Móvil copiada.', 'success', 2500);
+                                                } catch {
+                                                    showNotification('No se pudo copiar la lista.', 'error', 2500);
+                                                }
+                                            }}
+                                        >
+                                            Copiar lista
+                                        </button>
+                                    )}
+                                </div>
+
+                                <input
+                                    type="search"
+                                    className="today-pm-search"
+                                    placeholder="Buscar por código/ref, monto o cliente…"
+                                    value={todayPmSearch}
+                                    onChange={(e) => setTodayPmSearch(e.target.value)}
+                                />
+
+                                <div className="today-pm-list">
+                                    {(() => {
+                                        const q = todayPmSearch.trim().toLowerCase();
+                                        const visible = todaySummary.pagoMovilEntries.filter((e) => {
+                                            if (!q) return true;
+                                            return [e.ref, String(e.amountBs), e.customerName, e.itemsSummary, e.sourceLabel]
+                                                .filter(Boolean)
+                                                .join(' ')
+                                                .toLowerCase()
+                                                .includes(q);
+                                        });
+                                        if (visible.length === 0) {
+                                            return (
+                                                <p className="today-empty">
+                                                    {todaySummary.pagoMovilEntries.length === 0
+                                                        ? 'Aún no se han registrado pagos móviles hoy.'
+                                                        : 'Ningún pago móvil coincide con tu búsqueda.'}
+                                                </p>
+                                            );
+                                        }
+                                        return visible.map((e) => (
+                                            <div key={e.key} className="today-pm-row">
+                                                <div className="today-pm-left">
+                                                    <div className="today-pm-top-line">
+                                                        <span className={`today-pm-ref${e.ref ? '' : ' is-missing'}`}>
+                                                            {e.ref ? `Ref. #${e.ref}` : 'Sin ref.'}
+                                                        </span>
+                                                        <span className="today-pm-time">{e.timeLabel}</span>
+                                                        <span className="today-pm-tag">{e.sourceLabel}</span>
+                                                        {e.pending && <span className="today-pm-tag is-pending">Local</span>}
+                                                    </div>
+                                                    {(e.customerName || e.itemsSummary) && (
+                                                        <small className="today-pm-detail">
+                                                            {[e.customerName, e.itemsSummary].filter(Boolean).join(' · ')}
+                                                        </small>
+                                                    )}
+                                                </div>
+                                                <strong className="today-pm-amount">{formatBs(e.amountBs)}</strong>
+                                            </div>
+                                        ));
+                                    })()}
+                                </div>
+                            </div>
                         )}
 
                         <div className="modal-actions" style={{ marginTop: '1rem' }}>

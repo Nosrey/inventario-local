@@ -1,0 +1,319 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { quickAdjustProductStock } from '../../utils/inventoryActions';
+import './QuickStockModal.css';
+
+const QUICK_REASONS = [
+  'Conteo físico',
+  'Dañado / merma',
+  'Reposición rápida',
+];
+
+function QuickStockModal({
+  isOpen,
+  onClose,
+  product,
+  inventories = [],
+  initialInventoryId = null,
+  db,
+  user,
+  isOnline = true,
+  onSuccess,
+  onError,
+}) {
+  const realInventories = useMemo(
+    () => (inventories || []).filter((i) => i && i.id && i.id !== 'total'),
+    [inventories]
+  );
+
+  const [selectedInvId, setSelectedInvId] = useState('');
+  const [qtyInput, setQtyInput] = useState('0');
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const inputRef = useRef(null);
+
+  const productDocId = product?.docId || (product?.id != null ? String(product.id) : null);
+
+  const currentInvObj = useMemo(
+    () => realInventories.find((i) => i.id === selectedInvId) || realInventories[0] || null,
+    [realInventories, selectedInvId]
+  );
+
+  const currentQty = useMemo(() => {
+    if (!currentInvObj || !productDocId) return 0;
+    return Math.max(0, Math.trunc(Number(currentInvObj?.products?.[productDocId]?.quantity) || 0));
+  }, [currentInvObj, productDocId]);
+
+  useEffect(() => {
+    if (!isOpen || !productDocId) return;
+    const picked =
+      (initialInventoryId && initialInventoryId !== 'total' && realInventories.some((i) => i.id === initialInventoryId))
+        ? initialInventoryId
+        : (realInventories[0]?.id || '');
+    setSelectedInvId(picked);
+    const inv = realInventories.find((i) => i.id === picked);
+    const qty = Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+    setQtyInput(String(qty));
+    setReason('');
+    setLocalError('');
+    setSaving(false);
+    const t = setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 35);
+    return () => clearTimeout(t);
+  }, [isOpen, productDocId, initialInventoryId, realInventories]);
+
+  // Sync qty input when user switches inventory inside the modal
+  const handleInventorySwitch = (nextInvId) => {
+    setSelectedInvId(nextInvId);
+    const inv = realInventories.find((i) => i.id === nextInvId);
+    const qty = Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+    setQtyInput(String(qty));
+    setLocalError('');
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !saving) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, saving, onClose]);
+
+  if (!isOpen || !product || !productDocId) return null;
+
+  const parsedNext = qtyInput.trim() === '' ? NaN : Math.max(0, Math.trunc(Number(qtyInput)));
+  const isValidQty = Number.isFinite(parsedNext) && parsedNext >= 0;
+  const delta = isValidQty ? parsedNext - currentQty : 0;
+
+  const stepQty = (deltaStep) => {
+    const base = isValidQty ? parsedNext : currentQty;
+    setQtyInput(String(Math.max(0, base + deltaStep)));
+    setLocalError('');
+  };
+
+  const handleSave = async (e) => {
+    if (e) e.preventDefault();
+    if (saving) return;
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      setLocalError('Sin conexión: necesitas internet para corregir el stock.');
+      return;
+    }
+    if (!currentInvObj) {
+      setLocalError('No hay inventario disponible.');
+      return;
+    }
+    if (!isValidQty) {
+      setLocalError('Ingresa una cantidad válida (0 o mayor).');
+      return;
+    }
+    if (parsedNext === currentQty) {
+      onClose();
+      return;
+    }
+
+    setSaving(true);
+    setLocalError('');
+    try {
+      const otherInventoriesStock = realInventories.reduce((acc, inv) => {
+        if (inv.id === currentInvObj.id) return acc;
+        return acc + Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+      }, 0);
+      const res = await quickAdjustProductStock({
+        db,
+        user,
+        productDocId,
+        productNumericId: product.id ?? null,
+        productName: product.name || '',
+        inventoryId: currentInvObj.id,
+        inventoryName: currentInvObj.name || currentInvObj.id,
+        nextQuantity: parsedNext,
+        otherInventoriesStock,
+        reason,
+      });
+      if (onSuccess) {
+        onSuccess({
+          ...res,
+          productDocId,
+          productName: product.name || '',
+          inventoryId: currentInvObj.id,
+          inventoryName: currentInvObj.name || currentInvObj.id,
+        });
+      }
+      onClose();
+    } catch (err) {
+      console.error('QuickStockModal save error:', err);
+      const msg = err?.message || 'No se pudo actualizar el stock.';
+      setLocalError(msg);
+      if (onError) onError(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="qsm-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="qsm-title"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <form className="qsm-card" onSubmit={handleSave}>
+        <div className="qsm-header">
+          <div>
+            <h3 id="qsm-title" className="qsm-title">Ajuste rápido de stock</h3>
+            <p className="qsm-subtitle">
+              {product.name || 'Producto'} {product.id != null ? `· ID ${product.id}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="qsm-close"
+            onClick={onClose}
+            disabled={saving}
+            aria-label="Cerrar"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="qsm-body">
+          {realInventories.length > 1 && (
+            <label className="qsm-field">
+              <span>Inventario</span>
+              <select
+                value={currentInvObj?.id || ''}
+                onChange={(e) => handleInventorySwitch(e.target.value)}
+                disabled={saving}
+              >
+                {realInventories.map((inv) => {
+                  const invQty = Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+                  return (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.name || inv.id} (Stock actual: {invQty})
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
+
+          <div className="qsm-current-row">
+            <span className="qsm-muted">
+              Stock actual en <strong>{currentInvObj?.name || 'Inventario'}</strong>
+            </span>
+            <span className="qsm-current-badge">{currentQty}</span>
+          </div>
+
+          <div className="qsm-stepper">
+            <button
+              type="button"
+              className="qsm-step-btn"
+              onClick={() => stepQty(-1)}
+              disabled={saving || (isValidQty && parsedNext <= 0)}
+              aria-label="Restar 1"
+            >
+              −
+            </button>
+            <input
+              ref={inputRef}
+              type="number"
+              min={0}
+              step={1}
+              inputMode="numeric"
+              className="qsm-qty-input"
+              value={qtyInput}
+              onChange={(e) => {
+                setQtyInput(e.target.value);
+                setLocalError('');
+              }}
+              disabled={saving}
+              aria-label="Nuevo stock"
+            />
+            <button
+              type="button"
+              className="qsm-step-btn"
+              onClick={() => stepQty(1)}
+              disabled={saving}
+              aria-label="Sumar 1"
+            >
+              +
+            </button>
+          </div>
+
+          <div className="qsm-quick-pills">
+            {currentQty > 0 && (
+              <button
+                type="button"
+                className="qsm-pill danger"
+                onClick={() => setQtyInput('0')}
+                disabled={saving}
+              >
+                Poner en 0
+              </button>
+            )}
+            <button type="button" className="qsm-pill" onClick={() => stepQty(1)} disabled={saving}>+1</button>
+            <button type="button" className="qsm-pill" onClick={() => stepQty(5)} disabled={saving}>+5</button>
+            <button type="button" className="qsm-pill" onClick={() => stepQty(10)} disabled={saving}>+10</button>
+            {isValidQty && delta !== 0 && (
+              <span className={`qsm-delta ${delta > 0 ? 'pos' : 'neg'}`}>
+                {delta > 0 ? `+${delta}` : delta} uds
+              </span>
+            )}
+          </div>
+
+          <label className="qsm-field">
+            <span>Motivo (opcional, se guarda en historial)</span>
+            <input
+              type="text"
+              placeholder="Ej. Conteo físico, merma..."
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              disabled={saving}
+            />
+          </label>
+
+          <div className="qsm-reason-chips">
+            {QUICK_REASONS.map((r) => (
+              <button
+                key={r}
+                type="button"
+                className={`qsm-reason-chip${reason === r ? ' active' : ''}`}
+                onClick={() => setReason((prev) => (prev === r ? '' : r))}
+                disabled={saving}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+
+          {localError && <div className="qsm-error" role="alert">{localError}</div>}
+        </div>
+
+        <div className="qsm-footer">
+          <button type="button" className="qsm-btn secondary" onClick={onClose} disabled={saving}>
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            className="qsm-btn primary"
+            disabled={saving || !isValidQty || delta === 0}
+          >
+            {saving ? 'Guardando...' : delta === 0 ? 'Sin cambios' : `Guardar (${currentQty} → ${parsedNext})`}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export default QuickStockModal;

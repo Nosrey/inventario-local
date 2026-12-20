@@ -74,23 +74,80 @@
 .pill-menu .menu-item:not(:last-child){ border-bottom: 1px solid var(--c-border-soft); }
 
 @media (max-width:760px){
+  /* Ocultar cabecera de columnas de escritorio en móvil (evita P R O D U C T O vertical y overflow) */
+  .transfers-card .cart-header-row {
+    display: none !important;
+  }
+  .transfers-body,
+  .transfers-card,
+  .transfers-list {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .transfers-card {
+    padding: 0.75rem !important;
+  }
+  .transfer-selectors {
+    padding: 0.5rem 0.25rem;
+    gap: 0.5rem;
+  }
+  .selector {
+    width: 100%;
+  }
+  .selector .pill-select {
+    width: 100%;
+    justify-content: center;
+  }
+  .selector .pill-select > button {
+    width: 100%;
+    max-width: 240px;
+  }
+  .pill-menu {
+    left: 50%;
+    transform: translateX(-50%);
+    min-width: min(220px, calc(100vw - 3rem));
+    max-width: calc(100vw - 2.5rem);
+  }
+  .transfers-card .cart-row {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0.75rem;
+  }
+  .transfers-card .cart-cell,
+  .transfers-card .cart-name {
+    min-width: 0;
+    max-width: 100%;
+    word-break: break-word;
+  }
+  .transfers-card .cart-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+  .transfers-card .cart-footer .confirm-btn {
+    width: 100%;
+    min-width: 0;
+  }
   /* On mobile, show the arrow pointing down (transfer from the top selector to the bottom)
      and make it larger and more prominent while keeping desktop unchanged. */
   .transfer-arrow{
     transform: rotate(90deg); /* rotate the right-pointing icon to point down */
-    margin:12px auto; /* center and add breathing room */
-    width:64px; height:64px; border-radius:32px;
+    margin:6px auto; /* center and add breathing room */
+    width:52px; height:52px; border-radius:26px;
     background: rgba(var(--c-accent-rgb), 0.06);
     border: 1px solid rgba(var(--c-accent-rgb), 0.12);
     color: var(--c-accent);
     align-self:center;
     display:flex; align-items:center; justify-content:center;
   }
-  .transfer-arrow svg{ width:30px; height:30px; }
+  .transfer-arrow svg{ width:26px; height:26px; }
   /* Add extra space below the destination selector on mobile only */
-  .selector.to { margin-bottom: 18px; }
+  .selector.to { margin-bottom: 10px; }
   /* Slightly larger, more touch-friendly labels on mobile */
-  .selector .label { font-size: 0.95rem; }
+  .selector .label { font-size: 0.9rem; }
 }
 
 /* Space specifically under the 'Total items:' line inside Transfers card footer */

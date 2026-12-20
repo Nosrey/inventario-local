@@ -9,7 +9,7 @@ import { writeBatch, doc, setDoc, increment, serverTimestamp, runTransaction } f
 import { db } from '../../firebase.js';
 
 function Transfers({ user }) {
-  const { products, inventories, settings, isOnline } = useData();
+  const { products, productsMap, inventories, settings, isOnline } = useData();
   useEffect(() => {
     document.body.classList.add('app-theme-active');
     document.documentElement.classList.add('app-theme-active');
@@ -359,10 +359,15 @@ function Transfers({ user }) {
         const key = it?.docId || it?.id;
         if (!key) continue;
         
-        // Product price/cost updates
+        // Product price/cost updates + auto-clear "Por traer" when transferred
         const prodUpdate = {};
         if (it.price !== undefined && it.price !== null) prodUpdate.price = it.price;
         if (it.cost !== undefined && it.cost !== null) prodUpdate.cost = it.cost;
+        if (it.needsRestock === true || productsMap?.[key]?.needsRestock === true) {
+          prodUpdate.needsRestock = false;
+          prodUpdate.restockNote = '';
+          prodUpdate.restockMarkedAt = null;
+        }
         if (Object.keys(prodUpdate).length > 0) {
           productUpdates[key] = prodUpdate;
         }
@@ -554,13 +559,15 @@ function Transfers({ user }) {
             </div>
 
           <div className="transfers-list" aria-label="Productos para transferir">
-            <div className="cart-header-row" style={{ display: items.length ? 'grid' : 'none' }}>
-              <div>Producto</div>
-              <div>En destino (antes)</div>
-              <div>Cant.</div>
-              <div>Total en destino</div>
-              <div></div>
-            </div>
+            {items.length > 0 && (
+              <div className="cart-header-row">
+                <div>Producto</div>
+                <div>En destino (antes)</div>
+                <div>Cant.</div>
+                <div>Total en destino</div>
+                <div></div>
+              </div>
+            )}
 
             <div className="cart-body">
               {items.length === 0 ? (

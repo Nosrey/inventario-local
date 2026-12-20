@@ -4,6 +4,9 @@ import { createSearcher } from '../../../utils/smartSearch';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../../../firebase.js';
 import PhotoPromptModal from '../PhotoPromptModal/PhotoPromptModal.js';
+import QuickStockModal from '../../UI/QuickStockModal.jsx';
+import { useData } from '../../../context/DataProvider.jsx';
+import { toggleProductNeedsRestock } from '../../../utils/inventoryActions.js';
 import { calculateAmounts, formatBs } from '../../../utils/currency.js';
 
 /*
@@ -34,6 +37,9 @@ function ProductSearchModal({
   onSmartSearchChange,
   photoPromptEnabled = true,
 }) {
+  const { usersMap, isOnline } = useData();
+  const canQuickEditStock = Number(usersMap?.[user?.uid]?.accessLevel || 0) >= 2;
+
   const [rawSearch, setRawSearch] = useState('');
   const [search, setSearch] = useState('');
   const rawSearchRef = useRef(rawSearch);
@@ -45,6 +51,8 @@ function ProductSearchModal({
   const [qtyDialog, setQtyDialog] = useState(null); // { product, quantity, max }
   const [qtyInputValue, setQtyInputValue] = useState(''); // NUEVO: valor crudo del input ('' = mostrar vacío, significa 1)
   const [photoPrompt, setPhotoPrompt] = useState(null); // { product } or null
+  const [quickStockProduct, setQuickStockProduct] = useState(null);
+  const [togglingRestockId, setTogglingRestockId] = useState(null);
 
   // Virtualization state
   const listRef = useRef(null);
@@ -70,6 +78,7 @@ function ProductSearchModal({
       setFocusIndex(-1);
       setScrollTop(0);
       setPhotoPrompt(null);
+      setQuickStockProduct(null);
     }
   }, [isOpen]);
 
@@ -95,7 +104,9 @@ function ProductSearchModal({
     if (!isOpen) return;
     const handler = (e) => {
       if (e.key !== 'Escape') return;
-      if (photoPrompt) {
+      if (quickStockProduct) {
+        setQuickStockProduct(null);
+      } else if (photoPrompt) {
         setPhotoPrompt(null);
       } else if (qtyDialog) {
         setQtyDialog(null);
@@ -107,7 +118,7 @@ function ProductSearchModal({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose, qtyDialog, photoPrompt]);
+  }, [isOpen, onClose, qtyDialog, photoPrompt, quickStockProduct]);
 
   // Inventario activo
   const activeInventory = useMemo(
@@ -148,10 +159,32 @@ function ProductSearchModal({
     setRawSearch('');
   }
 
+  const handleToggleRestock = useCallback(async (product) => {
+    const productDocId = product?.docId || (product?.id != null ? String(product.id) : null);
+    if (!productDocId || togglingRestockId) return;
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      setModalNotice({ message: 'Sin conexión: necesitas internet para marcar Por traer.', type: 'error' });
+      return;
+    }
+    const nextVal = !product.needsRestock;
+    setTogglingRestockId(productDocId);
+    try {
+      await toggleProductNeedsRestock({ db, user, productDocId, nextValue: nextVal });
+      setModalNotice({
+        message: nextVal ? `"${product.name}" añadido a Por traer.` : `"${product.name}" quitado de Por traer.`,
+        type: 'success',
+      });
+    } catch (err) {
+      setModalNotice({ message: err?.message || 'No se pudo actualizar Por traer.', type: 'error' });
+    } finally {
+      setTogglingRestockId(null);
+    }
+  }, [isOnline, togglingRestockId, user]);
+
   // Filtro: usa smartSearch preprocesado para coincidencias tolerantes
   const searcher = useMemo(() => {
-    // keys: include common searchable fields present on product objects
-    return createSearcher(productsWithStock || [], { keys: ['name', 'id', 'docId'], nameKey: 'name', maxResults: 800, minScore: 8 });
+    // keys: include common searchable fields + variant metadata for instant flat search
+    return createSearcher(productsWithStock || [], { keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'], nameKey: 'name', maxResults: 800, minScore: 8 });
   }, [productsWithStock]);
 
   const filtered = useMemo(() => {
@@ -667,8 +700,12 @@ function ProductSearchModal({
                   product={product}
                   adjusted={adjusted}
                   adjustedBsLabel={adjustedBsLabel}
+                  canQuickEditStock={canQuickEditStock}
+                  togglingRestock={togglingRestockId === (product.docId || String(product.id))}
                   onSelect={() => attemptSelect(product)}
                   onQuickAdd={() => quickAddOne(product)}
+                  onQuickStock={() => setQuickStockProduct(product)}
+                  onToggleRestock={() => handleToggleRestock(product)}
                 />
               );
             })}
@@ -698,6 +735,27 @@ function ProductSearchModal({
         }}
         user={user}
       />
+
+      {/* Quick Stock Adjust Modal (level 2+) */}
+      <QuickStockModal
+        isOpen={!!quickStockProduct}
+        onClose={() => setQuickStockProduct(null)}
+        product={quickStockProduct}
+        inventories={inventories}
+        initialInventoryId={activeInventoryId}
+        db={db}
+        user={user}
+        isOnline={isOnline}
+        onSuccess={(res) => {
+          if (res?.changed) {
+            setModalNotice({
+              message: `Stock corregido en ${res.inventoryName}: ${res.before} → ${res.after}`,
+              type: 'success',
+            });
+          }
+        }}
+        onError={(msg) => setModalNotice({ message: msg, type: 'error' })}
+      />
     </div>
   );
 }
@@ -707,11 +765,16 @@ const ProductRow = React.memo(function ProductRow({
   adjusted,
   focused,
   adjustedBsLabel,
+  canQuickEditStock,
+  togglingRestock,
   onSelect,
   onQuickAdd,
+  onQuickStock,
+  onToggleRestock,
   index
 }) {
   const out = product.stock === 0;
+  const isRestock = product.needsRestock === true;
   const handleKey = (e) => {
     if ((e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
@@ -733,6 +796,22 @@ const ProductRow = React.memo(function ProductRow({
       onClick={onSelect}
       onKeyDown={handleKey}
     >
+      {canQuickEditStock && (
+        <div className="lps-left-action">
+          <button
+            type="button"
+            className="lps-qstock-btn"
+            title={`Ajustar stock de ${product.name}`}
+            aria-label={`Ajustar stock de ${product.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickStock();
+            }}
+          >
+            ±
+          </button>
+        </div>
+      )}
       <div className="lps-thumb">
         {(product.thumbnailWebp || product.thumbnail || product.image) ? (
           <img
@@ -755,12 +834,40 @@ const ProductRow = React.memo(function ProductRow({
         <div className="lps-line2">
           <span className="lps-id">ID: {product.id}</span>
           <span className="lps-stock">Stock: {product.stock}</span>
+          {product.groupId && product.variantLabel && (
+            <span className="lps-variant-pill" title={product.groupName || ''}>
+              {product.variantColorHex && (
+                <span
+                  className="lps-variant-dot"
+                  style={{ backgroundColor: product.variantColorHex }}
+                  aria-hidden="true"
+                />
+              )}
+              {product.variantLabel}
+            </span>
+          )}
+          {isRestock && <span className="lps-restock-pill">Por traer</span>}
           <span className="lps-price-bs" aria-hidden="true" style={{ marginLeft: '0.6rem', color: 'var(--c-text-dim)', fontSize: '0.86rem' }}>
             {adjustedBsLabel}
           </span>
         </div>
       </div>
       <div className="lps-quick-col">
+        <button
+          type="button"
+          className={`lps-restock-btn${isRestock ? ' active' : ''}`}
+          disabled={togglingRestock}
+          title={isRestock ? 'Quitar de Por traer' : 'Marcar como Por traer'}
+          aria-label={isRestock ? `Quitar ${product.name} de Por traer` : `Marcar ${product.name} como Por traer`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleRestock();
+          }}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill={isRestock ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+          </svg>
+        </button>
         <button
           type="button"
           className="lps-quick-add-btn"

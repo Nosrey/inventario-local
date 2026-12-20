@@ -4,6 +4,9 @@ import { collection, query, orderBy, limit, onSnapshot, startAfter, getDocs, doc
 import { db } from '../../firebase';
 import { useData } from '../../context/DataProvider.jsx';
 import { ALL_PAYMENT_LABELS, formatPaymentsSummary } from '../../utils/payments.js';
+import { STOCK_ADJUST_SENTINEL } from '../../utils/inventoryActions.js';
+import { formatEditDiffs, getEditTypeLabel } from '../../utils/productTracker.js';
+import ProductTracker from './ProductTracker.jsx';
 import './History.css';
 
 const PAGE_SIZE_LIVE = 120;
@@ -78,7 +81,12 @@ function formatDateModal(ts) {
 }
 
 function History() {
-  const { inventories, usersMap: globalUsersMap } = useData();
+  const { inventories, productsMap, brands, usersMap: globalUsersMap } = useData();
+  const brandsMap = useMemo(() => {
+    const m = {};
+    for (const b of brands || []) m[b.id] = b.name;
+    return m;
+  }, [brands]);
   useEffect(() => {
     document.body.classList.add('app-theme-active');
     document.documentElement.classList.add('app-theme-active');
@@ -143,6 +151,10 @@ function History() {
 
   // Carga en vivo (sin filtro de fecha) o consulta directa por rango de fechas en Firestore
   useEffect(() => {
+    if (mode === 'tracker') {
+      setLoadingLive(false);
+      return;
+    }
     let cancelled = false;
     setLoadingLive(true);
     setError('');
@@ -151,17 +163,32 @@ function History() {
     setNoMoreOlder(false);
     hasLoadedOlderRef.current = false;
 
-    const colName = mode === 'sells' ? 'sells' : (mode === 'buys' ? 'buys' : 'transfers');
+    const colName =
+      mode === 'sells'
+        ? 'sells'
+        : mode === 'buys'
+          ? 'buys'
+          : mode === 'transfers'
+            ? 'transfers'
+            : 'inventoryEdits';
     const ref = collection(db, 'history', 'main', colName);
-    const timeField = mode === 'sells' ? 'soldAt' : (mode === 'buys' ? 'boughtAt' : 'transferredAt');
+    const timeField =
+      mode === 'sells'
+        ? 'soldAt'
+        : mode === 'buys'
+          ? 'boughtAt'
+          : mode === 'transfers'
+            ? 'transferredAt'
+            : 'createdAt';
 
     const mapDoc = (docSnap) => {
       const data = docSnap.data();
-      const ts = data.soldAt || data.boughtAt || data.transferredAt || null;
+      const ts = data.soldAt || data.boughtAt || data.transferredAt || data.createdAt || null;
       return {
         id: docSnap.id,
         soldAt: ts,
-        type: colName,
+        type: data.type || colName,
+        _colName: colName,
         ...data
       };
     };
@@ -228,9 +255,23 @@ function History() {
     if (loadingMore || noMoreOlder || loadingLive || !cursor) return;
     try {
       setLoadingMore(true);
-      const colName = mode === 'sells' ? 'sells' : (mode === 'buys' ? 'buys' : 'transfers');
+      const colName =
+        mode === 'sells'
+          ? 'sells'
+          : mode === 'buys'
+            ? 'buys'
+            : mode === 'transfers'
+              ? 'transfers'
+              : 'inventoryEdits';
       const ref = collection(db, 'history', 'main', colName);
-      const timeField = mode === 'sells' ? 'soldAt' : (mode === 'buys' ? 'boughtAt' : 'transferredAt');
+      const timeField =
+        mode === 'sells'
+          ? 'soldAt'
+          : mode === 'buys'
+            ? 'boughtAt'
+            : mode === 'transfers'
+              ? 'transferredAt'
+              : 'createdAt';
 
       const clauses = [];
       if (dateFrom) {
@@ -255,8 +296,8 @@ function History() {
       const batch = [];
       snap.forEach(docSnap => {
         const data = docSnap.data();
-        const ts = data.soldAt || data.boughtAt || data.transferredAt || null;
-        batch.push({ id: docSnap.id, soldAt: ts, type: colName, ...data });
+        const ts = data.soldAt || data.boughtAt || data.transferredAt || data.createdAt || null;
+        batch.push({ id: docSnap.id, soldAt: ts, type: data.type || colName, _colName: colName, ...data });
       });
 
       hasLoadedOlderRef.current = true;
@@ -298,34 +339,51 @@ function History() {
         if (dateToMs && ms > dateToMs) return false;
       }
       if (filterInventory !== 'all') {
-        // for transfers match either fromInventoryId or toInventoryId
-        if (s.type === 'transfers' || s.transferredAt) {
+        if (mode === 'inventoryEdits' || s._colName === 'inventoryEdits') {
+          const stockMatch = Array.isArray(s.changes?.stock) && s.changes.stock.some((st) => st.inventoryId === filterInventory);
+          const payloadMatch = Array.isArray(s.payload?.inventories) && s.payload.inventories.some((iq) => iq.inventoryId === filterInventory);
+          if (!stockMatch && !payloadMatch) return false;
+        } else if (s._colName === 'transfers' || s.type === 'transfers' || s.transferredAt) {
           if (s.fromInventoryId !== filterInventory && s.toInventoryId !== filterInventory) return false;
         } else {
           if (s.inventoryId !== filterInventory) return false;
         }
       }
-      if (filterMethod !== 'all' && s.paymentMethod !== filterMethod) return false;
+      if (mode === 'sells' && filterMethod !== 'all') {
+        const directMatch = s.paymentMethod === filterMethod;
+        const sliceMatch = Array.isArray(s.payments) && s.payments.some((p) => p?.method === filterMethod);
+        if (!directMatch && !sliceMatch) return false;
+      }
       if (term) {
+        const prodName = s.productName || (s.productId ? productsMap?.[s.productId]?.name : '') || '';
+        const editDiffsText = mode === 'inventoryEdits' ? formatEditDiffs(s, brandsMap).join(' ') : '';
         const haystack = [
           s.id,
+          s.productId,
+          prodName,
+          s.reason,
           s.inventoryName,
+          s.fromInventoryName,
+          s.toInventoryName,
+          s.targetInventoryName,
           s.paymentMethod,
           s.paymentRef,
           s.notes,
           s.customer?.name,
           s.customer?.id,
+          editDiffsText,
+          ...(Array.isArray(s.payments) ? s.payments.map(p => `${p.method || ''} ${p.ref || ''}`) : []),
           ...(Array.isArray(s.items) ? s.items.map(i => i.name) : [])
         ].filter(Boolean).join(' ').toLowerCase();
         if (!haystack.includes(term)) return false;
       }
       return true;
     });
-  }, [allSales, filterInventory, filterMethod, searchTerm, dateFromMs, dateToMs]);
+  }, [allSales, filterInventory, filterMethod, searchTerm, dateFromMs, dateToMs, mode, productsMap, brandsMap]);
 
-  // DEBUG: Log userIds in filteredSales and their usersMap entries
+  // Fetch missing user display names on demand for buys, transfers & inventoryEdits
   useEffect(() => {
-    if (mode !== 'buys') return;
+    if (mode !== 'buys' && mode !== 'transfers' && mode !== 'inventoryEdits') return;
     const uids = Array.from(new Set(filteredSales.map(s => s.userId).filter(Boolean)));
   // removed verbose debug logs
     // determine which uids we don't have yet (neither globalUsersMap nor localUsersMap)
@@ -470,6 +528,9 @@ function History() {
           const updates = { updatedAt: serverTimestamp() };
           for (const [pid, qty] of Object.entries(qtyByProduct)) {
             updates[`products.${pid}.quantity`] = increment(qty);
+            if (productsMap?.[pid]?.outOfStockSince) {
+              tx.update(doc(db, 'products', pid), { outOfStockSince: null });
+            }
           }
           tx.update(sellRef, { refunded: true, refundedAt: serverTimestamp() });
           tx.update(inventoryRef, updates);
@@ -497,8 +558,10 @@ function History() {
           throw new Error('Transferencia sin inventoryId en from/to, no se puede revertir.');
         }
         const transferRef = doc(db, 'history', 'main', 'transfers', sale.id);
-        const fromInvRef = doc(db, 'inventories', sale.fromInventoryId);
-        const toInvRef = doc(db, 'inventories', sale.toInventoryId);
+        const isFromReal = sale.fromInventoryId !== STOCK_ADJUST_SENTINEL;
+        const isToReal = sale.toInventoryId !== STOCK_ADJUST_SENTINEL;
+        const fromInvRef = isFromReal ? doc(db, 'inventories', sale.fromInventoryId) : null;
+        const toInvRef = isToReal ? doc(db, 'inventories', sale.toInventoryId) : null;
 
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(transferRef);
@@ -507,12 +570,12 @@ function History() {
           const fromUpdates = { updatedAt: serverTimestamp() };
           const toUpdates = { updatedAt: serverTimestamp() };
           for (const [pid, qty] of Object.entries(qtyByProduct)) {
-            fromUpdates[`products.${pid}.quantity`] = increment(qty);
-            toUpdates[`products.${pid}.quantity`] = increment(-qty);
+            if (isFromReal) fromUpdates[`products.${pid}.quantity`] = increment(qty);
+            if (isToReal) toUpdates[`products.${pid}.quantity`] = increment(-qty);
           }
           tx.update(transferRef, { refunded: true, refundedAt: serverTimestamp() });
-          tx.update(fromInvRef, fromUpdates);
-          tx.update(toInvRef, toUpdates);
+          if (fromInvRef) tx.update(fromInvRef, fromUpdates);
+          if (toInvRef) tx.update(toInvRef, toUpdates);
         });
       } else {
         throw new Error('Tipo de historial no soportado para revertir.');
@@ -532,7 +595,7 @@ function History() {
         return next;
       });
     }
-  }, [refundCandidate, mode, processingRefunds]);
+  }, [refundCandidate, mode, processingRefunds, productsMap]);
 
   // We now rely on `usersMap` provided by DataProvider (globalUsersMap) which keeps all users in cache
 
@@ -541,7 +604,11 @@ function History() {
       <header className="history-header">
         <div>
           <h1>Historial</h1>
-          <p className="muted">Registros recientes en tiempo real. Carga más para ver registros antiguos.</p>
+          <p className="muted">
+            {mode === 'tracker'
+              ? 'Rastrea la historia completa de un producto: ventas, compras, cambios de precio y stock.'
+              : 'Registros recientes en tiempo real. Carga más para ver registros antiguos.'}
+          </p>
         </div>
   <div className="history-summary">
           <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center' }}>
@@ -550,19 +617,33 @@ function History() {
               <option value="sells">Ventas</option>
               <option value="buys">Compras</option>
               <option value="transfers">Transferencias</option>
+              <option value="inventoryEdits">Cambios de inventario</option>
+              <option value="tracker">Rastrear producto</option>
             </select>
           </div>
-          <div><strong>{summary.sales}</strong><span>{mode === 'sells' ? 'Ventas' : (mode === 'buys' ? 'Compras' : 'Transferencias')}</span></div>
-          <div><strong>{summary.lines}</strong><span>Líneas</span></div>
-          <div><strong>{summary.units}</strong><span>Ítems</span></div>
-          <div><strong>{formatBs(summary.totalBs)}</strong><span>Total Bs</span></div>
-          <div><strong>{formatUSD(summary.totalUsdAdj)}</strong><span>Total USD</span></div>
-          {/* Button visible only on mobile when summary is collapsed */}
-          <div className="summary-more-btn-wrap">
-            <button className="outline" onClick={() => setShowSummaryModal(true)}>Mostrar info completa</button>
-          </div>
+          {mode !== 'tracker' && mode !== 'inventoryEdits' && (
+            <>
+              <div><strong>{summary.sales}</strong><span>{mode === 'sells' ? 'Ventas' : (mode === 'buys' ? 'Compras' : 'Transferencias')}</span></div>
+              <div><strong>{summary.lines}</strong><span>Líneas</span></div>
+              <div><strong>{summary.units}</strong><span>Ítems</span></div>
+              <div><strong>{formatBs(summary.totalBs)}</strong><span>Total Bs</span></div>
+              <div><strong>{formatUSD(summary.totalUsdAdj)}</strong><span>Total USD</span></div>
+              {/* Button visible only on mobile when summary is collapsed */}
+              <div className="summary-more-btn-wrap">
+                <button className="outline" onClick={() => setShowSummaryModal(true)}>Mostrar info completa</button>
+              </div>
+            </>
+          )}
+          {mode === 'inventoryEdits' && (
+            <div><strong>{filteredSales.length}</strong><span>Cambios</span></div>
+          )}
         </div>
       </header>
+
+      {mode === 'tracker' ? (
+        <ProductTracker resolveUserDisplay={(uid) => resolveUserDisplay({ userId: uid })} />
+      ) : (
+        <>
 
       {showSummaryModal && (
         <div className="modal-overlay" role="dialog" aria-modal="true">
@@ -652,8 +733,55 @@ function History() {
       </aside>
 
       {error && <p style={{ color: 'var(--pico-color-red-500)' }}>{error}</p>}
-      {loadingLive && <article aria-busy="true">Cargando ventas recientes…</article>}
+      {loadingLive && <article aria-busy="true">Cargando registros recientes…</article>}
 
+      {mode === 'inventoryEdits' ? (
+        <div className="history-edits-wrap">
+          {filteredSales.length === 0 && !loadingLive ? (
+            <div className="history-empty">Sin cambios de inventario con los filtros actuales.</div>
+          ) : (
+            <ul className="history-edits-list">
+              {filteredSales.map((ed) => {
+                const diffs = formatEditDiffs(ed, brandsMap);
+                const prodInfo = ed.productId ? productsMap?.[ed.productId] : null;
+                const prodLabel = ed.productName || prodInfo?.name || ed.snapshot?.name || (ed.productId ? `Producto #${ed.productId}` : 'Producto');
+                const typeLabel = getEditTypeLabel(ed.type);
+                const typeClass =
+                  ed.type === 'quick_stock_adjust'
+                    ? 'adj'
+                    : ed.type === 'product_create'
+                      ? 'create'
+                      : ed.type === 'product_delete'
+                        ? 'delete'
+                        : 'edit';
+                return (
+                  <li key={ed.id} className="history-edit-card">
+                    <div className="he-top">
+                      <div className="he-title-wrap">
+                        <span className={`he-type-badge type-${typeClass}`}>{typeLabel}</span>
+                        <strong className="he-prod-name">{prodLabel}</strong>
+                        {prodInfo?.id != null && <span className="he-prod-id">#{prodInfo.id}</span>}
+                      </div>
+                      <span className="he-date">{formatDateDetail(ed.soldAt)}</span>
+                    </div>
+                    <div className="he-meta">
+                      <span>Por: <strong>{resolveUserDisplay(ed)}</strong></span>
+                      {ed.reason && <span>· Motivo: <em>{ed.reason}</em></span>}
+                    </div>
+                    {diffs.length > 0 && (
+                      <div className="he-diffs">
+                        {diffs.map((d, i) => (
+                          <span key={i} className="he-diff-chip">{d}</span>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      ) : (
       <div className="history-table-wrapper">
   <div className={`history-table-head mode-${mode}`}>
           <div className="h-col date">Fecha</div>
@@ -686,18 +814,56 @@ function History() {
               >
                 <div className="h-col date">{formatDateList(sale.soldAt)}</div>
                 <div className="h-col customer">{mode === 'sells' ? (sale.customer?.name || '—') : resolveUserDisplay(sale)}</div>
-                <div className="h-col inv" title={sale.inventoryName || (sale.fromInventoryName && sale.toInventoryName ? `${sale.fromInventoryName} → ${sale.toInventoryName}` : '')}>{
-                  sale.type === 'transfers' || sale.transferredAt ? (
+                <div className="h-col inv" title={sale.isStockAdjustment ? `Ajuste de stock en ${sale.targetInventoryName || ''} (${sale.beforeQty ?? '?'} → ${sale.afterQty ?? '?'})${sale.reason ? ' · ' + sale.reason : ''}` : (sale.inventoryName || (sale.fromInventoryName && sale.toInventoryName ? `${sale.fromInventoryName} → ${sale.toInventoryName}` : ''))}>{
+                  sale.isStockAdjustment ? (
+                    <div className="h-adj-inv-cell">
+                      <span className="h-adj-badge">Ajuste stock</span>
+                      <span>
+                        {sale.targetInventoryName || (sale.fromInventoryId === STOCK_ADJUST_SENTINEL ? sale.toInventoryName : sale.fromInventoryName)}
+                        {sale.beforeQty != null && sale.afterQty != null ? ` (${sale.beforeQty} → ${sale.afterQty})` : ''}
+                      </span>
+                      {sale.reason && <small className="h-adj-reason">{sale.reason}</small>}
+                    </div>
+                  ) : (sale.type === 'transfers' || sale.transferredAt ? (
                     <span>{(sale.fromInventoryName || sale.fromInventoryId) + ' → ' + (sale.toInventoryName || sale.toInventoryId)}</span>
                   ) : (
                     sale.inventoryName || sale.inventoryId
-                  )
+                  ))
                 }</div>
                 {mode === 'sells' ? (
                   <div className="h-col method">
                     <span className={`pm-badge pm-${sale.paymentMethod || 'na'}`}>
                       {ALL_PAYMENT_LABELS[sale.paymentMethod] || (sale.paymentMethod || '').replace('_', ' ') || '—'}
                     </span>
+                    {(() => {
+                      const pmSlices = Array.isArray(sale.payments)
+                        ? sale.payments.filter((p) => p?.method === 'pago_movil' && Number(p.amountBs) > 0)
+                        : [];
+                      if (sale.paymentMethod === 'pago_movil') {
+                        const refVal = String(sale.paymentRef || pmSlices[0]?.ref || '').trim();
+                        return refVal ? (
+                          <small className="h-pm-sub is-pm-highlight">Ref. #{refVal}</small>
+                        ) : null;
+                      }
+                      if (pmSlices.length > 0) {
+                        const pmText = pmSlices
+                          .map((p) => `PM${p.ref ? ` #${p.ref}` : ''}: ${formatBs(p.amountBs)}`)
+                          .join(' · ');
+                        return (
+                          <small className="h-pm-sub is-pm-highlight" title={formatPaymentsSummary(sale.payments)}>
+                            {pmText}
+                          </small>
+                        );
+                      }
+                      if ((sale.paymentMethod === 'mixto' || sale.paymentMethod === 'debt_payment') && Array.isArray(sale.payments) && sale.payments.length > 0) {
+                        return (
+                          <small className="h-pm-sub" title={formatPaymentsSummary(sale.payments)}>
+                            {formatPaymentsSummary(sale.payments)}
+                          </small>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 ) : (mode === 'buys' ? (
                   <div className="h-col method" style={{ visibility: 'hidden' }}></div>
@@ -784,10 +950,14 @@ function History() {
                               disabled={processingRefunds.has(sale.id)}
                               onClick={() => openRefundModal(sale)}
                             >
-                              {processingRefunds.has(sale.id) ? 'Procesando...' : 'Deshacer transferencia'}
+                              {processingRefunds.has(sale.id)
+                                ? 'Procesando...'
+                                : (sale.isStockAdjustment ? 'Deshacer ajuste' : 'Deshacer transferencia')}
                             </button>
                           ) : (
-                            <div className="refunded-label">Transferencia revertida</div>
+                            <div className="refunded-label">
+                              {sale.isStockAdjustment ? 'Ajuste revertido' : 'Transferencia revertida'}
+                            </div>
                           )
                         ) : (!isRefunded ? (
                           <button
@@ -804,15 +974,40 @@ function History() {
                     </div>
                     {sale.type === 'transfers' || sale.transferredAt ? (
                       <div className="transfer-detail">
-                        <div><strong>Desde:</strong> {sale.fromInventoryName || sale.fromInventoryId || '—'}</div>
-                        <div><strong>Hacia:</strong> {sale.toInventoryName || sale.toInventoryId || '—'}</div>
+                        {sale.isStockAdjustment ? (
+                          <>
+                            <div>
+                              <strong>Ajuste rápido de stock</strong> · Inventario:{' '}
+                              {sale.targetInventoryName || (sale.fromInventoryId === STOCK_ADJUST_SENTINEL ? sale.toInventoryName : sale.fromInventoryName)}
+                            </div>
+                            {sale.reason && (
+                              <div className="h-adj-detail-reason">
+                                <strong>Motivo:</strong> {sale.reason}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <div><strong>Desde:</strong> {sale.fromInventoryName || sale.fromInventoryId || '—'}</div>
+                            <div><strong>Hacia:</strong> {sale.toInventoryName || sale.toInventoryId || '—'}</div>
+                          </>
+                        )}
                         <table className="items-table mode-transfers">
                           <thead>
                             <tr>
                               <th>Producto</th>
                               <th>Cant.</th>
-                              <th>Origen antes → después</th>
-                              <th>Destino antes → después</th>
+                              {sale.isStockAdjustment ? (
+                                <>
+                                  <th>Stock antes → después</th>
+                                  <th>Diferencia</th>
+                                </>
+                              ) : (
+                                <>
+                                  <th>Origen antes → después</th>
+                                  <th>Destino antes → después</th>
+                                </>
+                              )}
                             </tr>
                           </thead>
                           <tbody>
@@ -827,8 +1022,17 @@ function History() {
                                 )}
                               </td>
                                 <td>{it.quantity}</td>
-                                <td>{(it.originBefore ?? '—') + ' → ' + (it.originAfter ?? '—')}</td>
-                                <td>{(it.destBefore ?? '—') + ' → ' + (it.destAfter ?? '—')}</td>
+                                {sale.isStockAdjustment ? (
+                                  <>
+                                    <td>{(sale.beforeQty ?? '—') + ' → ' + (sale.afterQty ?? '—')}</td>
+                                    <td>{sale.delta > 0 ? `+${sale.delta}` : `${sale.delta ?? '—'}`}</td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td>{(it.originBefore ?? '—') + ' → ' + (it.originAfter ?? '—')}</td>
+                                    <td>{(it.destBefore ?? '—') + ' → ' + (it.destAfter ?? '—')}</td>
+                                  </>
+                                )}
                               </tr>
                             ))}
                           </tbody>
@@ -899,6 +1103,7 @@ function History() {
           })}
         </div>
       </div>
+      )}
 
       <div className="history-footer-actions">
         {!noMoreOlder && cursor && (
@@ -918,6 +1123,8 @@ function History() {
           <span className="no-more">No hay más registros{hasDateFilter ? ' en este rango de fechas' : ''}</span>
         )}
       </div>
+        </>
+      )}
 
       {/* Modal de confirmación de reembolso */}
       {showRefundModal && refundCandidate && (
@@ -929,15 +1136,23 @@ function History() {
             aria-labelledby="refund-modal-title"
             onMouseDown={(e) => e.stopPropagation()}
           >
-            <h3 id="refund-modal-title">{mode === 'sells' ? 'Confirmar deshacer venta' : 'Confirmar devolver compra'}</h3>
+            <h3 id="refund-modal-title">
+              {refundCandidate.isStockAdjustment
+                ? 'Confirmar deshacer ajuste de stock'
+                : (refundCandidate.type === 'transfers' || refundCandidate.transferredAt
+                    ? 'Confirmar deshacer transferencia'
+                    : (mode === 'sells' ? 'Confirmar deshacer venta' : 'Confirmar devolver compra'))}
+            </h3>
             <p className="modal-body">
-              {refundCandidate.type === 'transfers' || refundCandidate.transferredAt ? (
+              {refundCandidate.isStockAdjustment ? (
+                <>¿Deseas revertir el ajuste rápido de stock realizado el <strong>{formatDateModal(refundCandidate.transferredAt)}</strong> en <strong>{refundCandidate.targetInventoryName || 'este inventario'}</strong> ({refundCandidate.beforeQty ?? '?'} → {refundCandidate.afterQty ?? '?'})?</>
+              ) : (refundCandidate.type === 'transfers' || refundCandidate.transferredAt ? (
                 <>¿Deseas revertir la transferencia realizada el <strong>{formatDateModal(refundCandidate.transferredAt)}</strong> y mover las existencias de vuelta al inventario origen?</>
               ) : (mode === 'sells' ? (
                 <>¿Deseas marcar la venta realizada el <strong>{formatDateModal(refundCandidate.soldAt)}</strong>{refundCandidate.totals?.bs ? ` por ${formatBs(refundCandidate.totals.bs)}` : ''} como reembolsada y devolver las existencias al inventario?</>
               ) : (
                 <>¿Deseas marcar la compra realizada el <strong>{formatDateModal(refundCandidate.boughtAt)}</strong>{refundCandidate.totals?.bs ? ` por ${formatBs(refundCandidate.totals.bs)}` : ''} como devuelta y quitar las existencias del inventario?</>
-              ))}
+              )))}
               <br/>Esta acción no se podrá deshacer.
             </p>
             <div className="modal-actions">
@@ -949,7 +1164,13 @@ function History() {
                 onClick={performRefund}
                 disabled={processingRefunds.has(refundCandidate.id)}
               >
-                {processingRefunds.has(refundCandidate.id) ? 'Procesando...' : (refundCandidate.type === 'transfers' || refundCandidate.transferredAt ? 'Deshacer transferencia' : (mode === 'sells' ? 'Deshacer venta' : 'Devolver compra'))}
+                {processingRefunds.has(refundCandidate.id)
+                  ? 'Procesando...'
+                  : (refundCandidate.isStockAdjustment
+                      ? 'Deshacer ajuste'
+                      : (refundCandidate.type === 'transfers' || refundCandidate.transferredAt
+                          ? 'Deshacer transferencia'
+                          : (mode === 'sells' ? 'Deshacer venta' : 'Devolver compra')))}
               </button>
             </div>
           </div>

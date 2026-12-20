@@ -16,12 +16,12 @@
   --pico-primary-inverse: #ffffff;
 }
 
-/* Sells: 9 columns (incl. Método) */
+/* Sells: 9 columns (incl. Método con espacio para Ref./Pago Móvil) */
 .history-table-head.mode-sells,
 .history-row.mode-sells {
   display: grid;
-  grid-template-columns: 140px 180px 160px 120px 80px 80px 140px 140px 60px;
-  column-gap: .75rem;
+  grid-template-columns: 135px 150px 140px 190px 70px 70px 135px 135px 56px;
+  column-gap: .65rem;
   gap: 0;
 }
 
@@ -306,7 +306,27 @@
   text-overflow: ellipsis;
 }
 .h-col.id { font-family: monospace; font-size: .7rem; }
-.h-col.method { justify-content: flex-start; }
+.h-col.method {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.18rem;
+  white-space: normal;
+  overflow: visible;
+}
+.h-pm-sub {
+  display: block;
+  font-size: 0.7rem;
+  line-height: 1.25;
+  color: var(--c-text-dim);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.h-pm-sub.is-pm-highlight {
+  color: var(--c-accent);
+  font-weight: 700;
+}
 .h-col.customer { font-weight: 500; }
 .small-btn {
   padding: .2rem .45rem;
@@ -876,4 +896,137 @@
   .pm-badge.pm-debt { color: #fcd34d; }
   .pm-badge.pm-debt_payment { color: #86efac; }
   .pm-badge.pm-mixto { color: #93c5fd; }
+}
+
+
+/* ===== Stock adjustment display inside Transfers ===== */
+.h-adj-inv-cell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.18rem;
+  line-height: 1.25;
+}
+.h-adj-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(59, 130, 246, 0.16);
+  color: var(--c-accent, #3b82f6);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+.h-adj-reason {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--c-text-dim);
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.h-adj-detail-reason {
+  font-size: 0.88rem !important;
+  font-weight: 500 !important;
+  color: var(--c-text-dim);
+}
+
+/* ===== Cambios de inventario (inventoryEdits mode) ===== */
+.history-edits-wrap {
+  margin-top: 0.5rem;
+}
+.history-edits-list {
+  list-style: none;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.history-edit-card {
+  list-style: none;
+  margin: 0 !important;
+  padding: 0.8rem 0.95rem;
+  border-radius: 12px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.he-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.he-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.he-type-badge {
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.he-type-badge.type-adj {
+  background: rgba(59, 130, 246, 0.16);
+  color: #3b82f6;
+}
+.he-type-badge.type-edit {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+.he-type-badge.type-create {
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+}
+.he-type-badge.type-delete {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+.he-prod-name {
+  font-size: 0.94rem;
+  color: var(--c-text);
+}
+.he-prod-id {
+  font-size: 0.78rem;
+  color: var(--c-text-dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.he-date {
+  font-size: 0.78rem;
+  color: var(--c-text-dim);
+  white-space: nowrap;
+}
+.he-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--c-text-dim);
+}
+.he-meta strong {
+  color: var(--c-text);
+}
+.he-diffs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.1rem;
+}
+.he-diff-chip {
+  padding: 0.2rem 0.55rem;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--c-accent) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-accent) 30%, transparent);
+  color: var(--c-text);
 }

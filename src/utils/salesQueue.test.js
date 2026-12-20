@@ -152,4 +152,44 @@ describe('salesQueue offline outbox & idempotency', () => {
     expect(committed).toEqual(['sell_1', 'sell_2', 'sell_3']);
     expect(loadSalesQueue(uid)).toHaveLength(0);
   });
+
+  test('commitSaleToFirestore stamps outOfStockSince only when total stock across all inventories hits 0', async () => {
+    const updateSpy = jest.fn();
+    const setSpy = jest.fn();
+    const fakeRunTx = async (_db, callback) => {
+      const tx = {
+        get: async (ref) => {
+          if (ref.startsWith('history/')) return { exists: () => false };
+          return {
+            exists: () => true,
+            data: () => ({ products: { 'prod-1': { quantity: 2 }, 'prod-2': { quantity: 1 } } }),
+          };
+        },
+        update: updateSpy,
+        set: setSpy,
+      };
+      return callback(tx);
+    };
+
+    const sale = makeSampleSale({
+      saleId: 'sell_oos_test',
+      otherStockByProduct: { 'prod-1': 0, 'prod-2': 5 },
+      items: [
+        { productDocId: 'prod-1', name: 'Labial', quantity: 2, unitPriceUSD: 5, subtotalBs: 1000 },
+        { productDocId: 'prod-2', name: 'Polvo', quantity: 1, unitPriceUSD: 8, subtotalBs: 800 },
+      ],
+    });
+
+    await commitSaleToFirestore({}, sale, {
+      runTx: fakeRunTx,
+      docFn: (_db, ...parts) => parts.join('/'),
+      incrementFn: (n) => ({ __inc: n }),
+      timestampFn: () => 'SERVER_TS',
+    });
+
+    // prod-1 hit 0 total stock -> should stamp outOfStockSince
+    expect(updateSpy).toHaveBeenCalledWith('products/prod-1', { outOfStockSince: 'SERVER_TS' });
+    // prod-2 still has 5 in another inventory -> must NOT stamp outOfStockSince
+    expect(updateSpy).not.toHaveBeenCalledWith('products/prod-2', { outOfStockSince: 'SERVER_TS' });
+  });
 });

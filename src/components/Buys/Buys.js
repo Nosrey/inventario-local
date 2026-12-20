@@ -36,7 +36,7 @@ const formatUSD = (v) =>
 const formatBs = (v) => `${Math.max(0, Math.round(v)).toLocaleString('es-VE')} Bs.`;
 
 function Buys({ user, initialActiveInventoryId }) {
-  const { loading, products, inventories, brands, settings, isOnline } = useData();
+  const { loading, products, productsMap, inventories, brands, settings, isOnline } = useData();
   useEffect(() => {
     document.body.classList.add('app-theme-active');
     document.documentElement.classList.add('app-theme-active');
@@ -926,14 +926,28 @@ function Buys({ user, initialActiveInventoryId }) {
           }));
           const inventorySnapshots = await Promise.all(inventoryRefs.map(inventory => tx.get(inventory.ref)));
 
-          // Persist product cost changes inside the transaction so retries
-          // don't re-apply them twice. If a product doc doesn't exist the
-          // transaction will fail and the retry manager will handle it.
+          // Persist product cost changes, clear "Por traer" and clear outOfStockSince when restocked via purchase
           for (const item of cart) {
             if (!item || !item.docId) continue;
-            if (item.customCost || (item.baseCost !== undefined && Number(item.baseCost) !== Number(item.cost))) {
+            const costChanged =
+              item.customCost || (item.baseCost !== undefined && Number(item.baseCost) !== Number(item.cost));
+            const shouldClearRestock =
+              item.needsRestock === true || productsMap?.[item.docId]?.needsRestock === true;
+            const shouldClearOutSince =
+              (Number(item.quantity) || 0) > 0 && Boolean(productsMap?.[item.docId]?.outOfStockSince);
+            if (costChanged || shouldClearRestock || shouldClearOutSince) {
               const prodRef = doc(db, 'products', item.docId);
-              tx.update(prodRef, { cost: Number(item.cost || 0), updatedAt: serverTimestamp() });
+              const prodPatch = { updatedAt: serverTimestamp() };
+              if (costChanged) prodPatch.cost = Number(item.cost || 0);
+              if (shouldClearRestock) {
+                prodPatch.needsRestock = false;
+                prodPatch.restockNote = '';
+                prodPatch.restockMarkedAt = null;
+              }
+              if (shouldClearOutSince) {
+                prodPatch.outOfStockSince = null;
+              }
+              tx.update(prodRef, prodPatch);
             }
           }
 

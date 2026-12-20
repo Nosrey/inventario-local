@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import './NewModalAddProductModal.css';
 import ImageViewerModal from '../ImageViewerModal/ImageViewerModal';
+import { buildVariantFullName, pickNextDistinctColor } from '../../utils/productVariants';
 
 function NewModalAddProductModal({
   isOpen,
@@ -13,7 +14,8 @@ function NewModalAddProductModal({
   onCreateInventory,
   onCreateBrand,
   productToEdit = null,
-  appSettings = {}
+  appSettings = {},
+  productGroups = []
 }) {
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
@@ -21,6 +23,13 @@ function NewModalAddProductModal({
   const [minQuantity, setMinQuantity] = useState('');
   const [marginPercent, setMarginPercent] = useState(100);
   const [brandId, setBrandId] = useState('');
+  const [groupId, setGroupId] = useState('');
+  const [variantLabel, setVariantLabel] = useState('');
+  const [variantColorHex, setVariantColorHex] = useState('');
+  const [priceException, setPriceException] = useState(false);
+  const [syncPriceOnlyToGroup, setSyncPriceOnlyToGroup] = useState(false);
+  const [syncCostOnlyToGroup, setSyncCostOnlyToGroup] = useState(false);
+  const [variantPrompt, setVariantPrompt] = useState(null); // { groupObj, label, colorHex }
   const [inventoryQuantities, setInventoryQuantities] = useState([]);
   const [imagePreviews, setImagePreviews] = useState([]);
   const [uploadProgress, setUploadProgress] = useState({}); // { fileIndex: { variant: percent } }
@@ -95,6 +104,13 @@ function NewModalAddProductModal({
 
       setMinQuantity(productToEdit.minQuantity ?? 0);
       setBrandId(productToEdit.brandId || '');
+      setGroupId(productToEdit.groupId || '');
+      setVariantLabel(productToEdit.variantLabel || '');
+      setVariantColorHex(productToEdit.variantColorHex || '');
+      setPriceException(Boolean(productToEdit.priceException));
+      setSyncPriceOnlyToGroup(false);
+      setSyncCostOnlyToGroup(false);
+      setVariantPrompt(null);
       const savedQuantities = new Map((productToEdit.inventories || []).map(i => [i.inventoryId, i.quantity]));
       setInventoryQuantities(inventories.map(inv => ({
         inventoryId: inv.id,
@@ -124,6 +140,13 @@ function NewModalAddProductModal({
       setCost('');
       setMinQuantity(0);
       setBrandId('');
+      setGroupId('');
+      setVariantLabel('');
+      setVariantColorHex('');
+      setPriceException(false);
+      setSyncPriceOnlyToGroup(false);
+      setSyncCostOnlyToGroup(false);
+      setVariantPrompt(null);
       setInventoryQuantities(inventories.map(inv => ({ inventoryId: inv.id, quantity: 0 })));
       setImagePreviews([]);
       if (fileRef.current) fileRef.current.value = '';
@@ -386,11 +409,34 @@ function NewModalAddProductModal({
     };
 
     try {
+      const selectedGroupObj = groupId ? productGroups.find((g) => g.groupId === groupId) : null;
+      if (groupId && !String(variantLabel || '').trim()) {
+        showNotification('Escribe la etiqueta individual (tono o modelo) para esta variante.', 'error', 4500);
+        return;
+      }
       setIsUploading(true);
+      const priceChanged = productToEdit && Number(price) !== Number(productToEdit.price);
+      const costChanged = productToEdit && Number(cost) !== Number(productToEdit.cost);
+
+      // If detaching from a group, guarantee the full product name is preserved (never just "M44")
+      let finalName = String(name || '').trim();
+      if (!groupId && productToEdit?.groupId) {
+        finalName = buildVariantFullName(productToEdit.groupName, productToEdit.variantLabel || finalName);
+      }
+
       await onAddProduct({
         docId: productToEdit?.docId || null,
-        name, price, cost, minQuantity,
+        name: finalName, price, cost, minQuantity,
         brandId,
+        groupId: groupId || null,
+        groupName: selectedGroupObj?.groupName || productToEdit?.groupName || null,
+        groupDisplayMode: selectedGroupObj?.groupDisplayMode || productToEdit?.groupDisplayMode || null,
+        groupSyncPrice: selectedGroupObj ? selectedGroupObj.groupSyncPrice !== false : true,
+        priceException: Boolean(groupId && priceException),
+        variantLabel: groupId ? variantLabel.trim() : '',
+        variantColorHex: groupId ? variantColorHex : '',
+        syncPriceOnlyToGroup: Boolean(groupId && !priceException && priceChanged && syncPriceOnlyToGroup),
+        syncCostOnlyToGroup: Boolean(groupId && !priceException && costChanged && syncCostOnlyToGroup),
         inventories: inventoryQuantities.map(i => ({ inventoryId: i.inventoryId, quantity: Number(i.quantity) })),
         imageFiles: files
       }, progressCb);
@@ -584,6 +630,200 @@ function NewModalAddProductModal({
             </label>
           </div>
 
+          {productGroups.length > 0 && (() => {
+            const activeGroupObj = groupId ? productGroups.find((g) => g.groupId === groupId) : null;
+            const formulaPreview = activeGroupObj
+              ? buildVariantFullName(activeGroupObj.groupName, variantLabel || name)
+              : '';
+            const priceChanged = Boolean(productToEdit && Number(price) !== Number(productToEdit.price));
+            const costChanged = Boolean(productToEdit && Number(cost) !== Number(productToEdit.cost));
+            const siblingsCount = activeGroupObj
+              ? Math.max(0, (activeGroupObj.members || []).filter((m) => (m.docId || String(m.id)) !== productToEdit?.docId && !m.priceException).length)
+              : 0;
+            const siblingExceptionsCount = activeGroupObj
+              ? (activeGroupObj.members || []).filter((m) => (m.docId || String(m.id)) !== productToEdit?.docId && m.priceException).length
+              : 0;
+
+            return (
+              <div className="nmapm-section nmapm-variant-section">
+                <div className="nmapm-section-header">
+                  <div>
+                    <span className="nmapm-label">Grupo de variantes (opcional)</span>
+                    <small className="nmapm-help">
+                      Asocia este producto a una familia. Al separarlo conservará su nombre completo.
+                    </small>
+                  </div>
+                </div>
+
+                <div className="nmapm-variant-grid">
+                  <label className="nmapm-field">
+                    <span className="nmapm-label">Grupo (pre-etiqueta)</span>
+                    <select
+                      value={groupId}
+                      onChange={(e) => {
+                        const nextGid = e.target.value;
+                        setSyncPriceOnlyToGroup(false);
+                        setSyncCostOnlyToGroup(false);
+                        if (!nextGid) {
+                          if (productToEdit?.groupId) {
+                            setName(buildVariantFullName(productToEdit.groupName, variantLabel || name));
+                          }
+                          setGroupId('');
+                          return;
+                        }
+                        const targetGrp = productGroups.find((g) => g.groupId === nextGid);
+                        if (!targetGrp) {
+                          setGroupId(nextGid);
+                          return;
+                        }
+                        // Strip group prefix to prefill a clean individual model/tone label
+                        const grpLower = String(targetGrp.groupName || '').trim().toLowerCase();
+                        const rawName = String(name || '').trim();
+                        let suggestedLabel = String(variantLabel || '').trim();
+                        if (!suggestedLabel && rawName) {
+                          if (grpLower && rawName.toLowerCase().startsWith(grpLower) && rawName.length > grpLower.length) {
+                            suggestedLabel = rawName.slice(grpLower.length).replace(/^[\s\-–—/:·,]+/g, '').trim();
+                          } else {
+                            suggestedLabel = rawName;
+                          }
+                        }
+                        const usedColors = (targetGrp.members || [])
+                          .map((m) => m.variantColorHex)
+                          .filter(Boolean);
+                        const suggestedColor = variantColorHex || pickNextDistinctColor(usedColors);
+                        setVariantPrompt({
+                          groupObj: targetGrp,
+                          label: suggestedLabel,
+                          colorHex: suggestedColor,
+                        });
+                      }}
+                    >
+                      <option value="">Sin grupo (producto independiente)</option>
+                      {productGroups.map((g) => (
+                        <option key={g.groupId} value={g.groupId}>
+                          {g.groupName} ({g.memberCount} variantes)
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {groupId && (
+                    <label className="nmapm-field">
+                      <span className="nmapm-label">Etiqueta individual (tono / modelo)</span>
+                      <input
+                        type="text"
+                        placeholder="Ej. Rojo M44"
+                        value={variantLabel}
+                        onChange={(e) => {
+                          const nextLbl = e.target.value;
+                          setVariantLabel(nextLbl);
+                          if (activeGroupObj && nextLbl.trim()) {
+                            setName(buildVariantFullName(activeGroupObj.groupName, nextLbl));
+                          }
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+
+                {groupId && (
+                  <>
+                    <div className="nmapm-variant-extras">
+                      <div className="nmapm-color-box">
+                        <span className="nmapm-label">Color de muestra (opcional)</span>
+                        <div className="nmapm-color-controls">
+                          <input
+                            type="color"
+                            className="nmapm-color-input"
+                            value={variantColorHex || '#ec4899'}
+                            onChange={(e) => setVariantColorHex(e.target.value)}
+                            aria-label="Color de muestra"
+                          />
+                          {variantColorHex ? (
+                            <>
+                              <span className="nmapm-color-code">{variantColorHex}</span>
+                              <button
+                                type="button"
+                                className="nmapm-color-clear-btn"
+                                onClick={() => setVariantColorHex('')}
+                              >
+                                Quitar color
+                              </button>
+                            </>
+                          ) : (
+                            <span className="nmapm-color-none">Sin color asignado</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <label className="nmapm-exc-toggle">
+                        <input
+                          type="checkbox"
+                          checked={priceException}
+                          onChange={(e) => {
+                            setPriceException(e.target.checked);
+                            if (e.target.checked) {
+                              setSyncPriceOnlyToGroup(false);
+                              setSyncCostOnlyToGroup(false);
+                            }
+                          }}
+                        />
+                        <span>
+                          <strong>Excepción de precio</strong>
+                          <small>Mantiene su costo y precio propios al actualizar el grupo</small>
+                        </span>
+                      </label>
+                    </div>
+
+                    {formulaPreview && (
+                      <div className="nmapm-formula-preview">
+                        <span>Nombre completo:</span>{' '}
+                        <strong>{formulaPreview}</strong>
+                      </div>
+                    )}
+
+                    {!priceException && activeGroupObj?.groupSyncPrice !== false && (priceChanged || costChanged) && (
+                      siblingsCount > 0 ? (
+                        <div className="nmapm-sync-choices">
+                          <div className="nmapm-sync-title">
+                            ¿Aplicar también a las otras {siblingsCount} variante{siblingsCount === 1 ? '' : 's'} de &ldquo;{activeGroupObj.groupName}&rdquo;?
+                            {siblingExceptionsCount > 0 && (
+                              <span> ({siblingExceptionsCount} con excepción no se tocarán)</span>
+                            )}
+                          </div>
+                          {costChanged && (
+                            <label className="nmapm-sync-check">
+                              <input
+                                type="checkbox"
+                                checked={syncCostOnlyToGroup}
+                                onChange={(e) => setSyncCostOnlyToGroup(e.target.checked)}
+                              />
+                              <span>Actualizar solo <strong>Costo (${Number(cost || 0).toFixed(2)})</strong> en el resto del grupo</span>
+                            </label>
+                          )}
+                          {priceChanged && (
+                            <label className="nmapm-sync-check">
+                              <input
+                                type="checkbox"
+                                checked={syncPriceOnlyToGroup}
+                                onChange={(e) => setSyncPriceOnlyToGroup(e.target.checked)}
+                              />
+                              <span>Actualizar solo <strong>Precio (${Number(price || 0).toFixed(2)})</strong> en el resto del grupo</span>
+                            </label>
+                          )}
+                        </div>
+                      ) : siblingExceptionsCount > 0 ? (
+                        <div className="nmapm-formula-preview">
+                          <span>Las demás variantes de este grupo ({siblingExceptionsCount}) están marcadas como excepción de precio y no se modificarán.</span>
+                        </div>
+                      ) : null
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="nmapm-section">
             <div className="nmapm-section-header">
               <div>
@@ -636,6 +876,101 @@ function NewModalAddProductModal({
                       console.error(err);
                     }
                   }} disabled={loading}>Sí, eliminar</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Modal obligatorio al elegir un grupo: pide etiqueta del modelo/tono + color */}
+          {variantPrompt && (
+            <div
+              className="nmapm-create-modal"
+              role="dialog"
+              aria-modal="true"
+              onClick={(e) => e.target === e.currentTarget && setVariantPrompt(null)}
+            >
+              <div className="nmapm-create-card" onMouseDown={(e) => e.stopPropagation()}>
+                <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                  <h4 style={{ margin: 0 }}>Añadir a &ldquo;{variantPrompt.groupObj.groupName}&rdquo;</h4>
+                  <button type="button" className="nmapm-close" aria-label="Cerrar" onClick={() => setVariantPrompt(null)}>×</button>
+                </header>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <label style={{ display: 'block', margin: 0 }}>
+                    <span className="nmapm-label">Tono / Modelo individual *</span>
+                    <input
+                      autoFocus
+                      type="text"
+                      placeholder="Ej. Rojo M44, T 003, Verde..."
+                      value={variantPrompt.label}
+                      onChange={(e) => setVariantPrompt((prev) => prev ? { ...prev, label: e.target.value } : null)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const clean = String(variantPrompt.label || '').trim();
+                          if (!clean) return;
+                          setGroupId(variantPrompt.groupObj.groupId);
+                          setVariantLabel(clean);
+                          setVariantColorHex(variantPrompt.colorHex || '');
+                          setName(buildVariantFullName(variantPrompt.groupObj.groupName, clean));
+                          setVariantPrompt(null);
+                        }
+                      }}
+                      style={{ display: 'block', width: '100%', marginTop: 6, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--nmapm-input-border)', background: 'var(--nmapm-input-bg)', color: 'var(--nmapm-text)' }}
+                    />
+                  </label>
+
+                  <div className="nmapm-color-box">
+                    <span className="nmapm-label">Color de muestra (asignado automáticamente, editable)</span>
+                    <div className="nmapm-color-controls">
+                      <input
+                        type="color"
+                        className="nmapm-color-input"
+                        value={variantPrompt.colorHex || '#ec4899'}
+                        onChange={(e) => setVariantPrompt((prev) => prev ? { ...prev, colorHex: e.target.value } : null)}
+                      />
+                      {variantPrompt.colorHex ? (
+                        <>
+                          <span className="nmapm-color-code">{variantPrompt.colorHex}</span>
+                          <button
+                            type="button"
+                            className="nmapm-color-clear-btn"
+                            onClick={() => setVariantPrompt((prev) => prev ? { ...prev, colorHex: '' } : null)}
+                          >
+                            Quitar color
+                          </button>
+                        </>
+                      ) : (
+                        <span className="nmapm-color-none">Sin color</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {String(variantPrompt.label || '').trim() && (
+                    <div className="nmapm-formula-preview">
+                      <span>Nombre final:</span>{' '}
+                      <strong>{buildVariantFullName(variantPrompt.groupObj.groupName, variantPrompt.label)}</strong>
+                    </div>
+                  )}
+
+                  <div className="nmapm-create-actions" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 }}>
+                    <button type="button" className="nmapm-btn" onClick={() => setVariantPrompt(null)}>Cancelar</button>
+                    <button
+                      type="button"
+                      className="nmapm-btn primary"
+                      disabled={!String(variantPrompt.label || '').trim()}
+                      onClick={() => {
+                        const clean = String(variantPrompt.label || '').trim();
+                        if (!clean) return;
+                        setGroupId(variantPrompt.groupObj.groupId);
+                        setVariantLabel(clean);
+                        setVariantColorHex(variantPrompt.colorHex || '');
+                        setName(buildVariantFullName(variantPrompt.groupObj.groupName, clean));
+                        setVariantPrompt(null);
+                      }}
+                    >
+                      Confirmar variante
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
