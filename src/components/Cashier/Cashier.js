@@ -1662,10 +1662,6 @@ function Cashier({ user }) {
                                                     <span>Billetes + Bs</span>
                                                     <strong>{formatSplitUsdBs(totals.usdInt, totals.bsDecimals)}</strong>
                                                 </div>
-                                                <div className="totals-eq-box subtle" title="Precio base en divisa antes del ajuste BCV (referencia interna para descuentos)">
-                                                    <span>Ref. base divisa</span>
-                                                    <strong>{formatUSD(totals.baseUsd)}</strong>
-                                                </div>
                                             </div>
                                         </div>
 
