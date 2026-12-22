@@ -1274,3 +1274,343 @@ html.inventory-bg, body.inventory-bg {
   border-color: var(--c-accent) !important;
   color: var(--c-accent) !important;
 }
+
+/* ============================================================================
+   Inventory Page & Product List — Layout Desktop + Mobile-first (estilo Cashier)
+   ============================================================================ */
+.inventory-page {
+  width: 100%;
+  max-width: 78rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3.5rem;
+  box-sizing: border-box;
+}
+
+.inventory-page .inv-list-article {
+  margin: 0.6rem 0 0 !important;
+  padding: 1.1rem 1.15rem !important;
+  border-radius: 16px !important;
+  border: 1px solid var(--inv-list-border) !important;
+  background: var(--inv-list-bg) !important;
+  box-shadow: 0 6px 24px -12px rgba(0, 0, 0, 0.28);
+}
+
+.inv-list-article-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin-bottom: 0.7rem;
+}
+
+.inv-list-article-head h2 {
+  margin: 0 !important;
+  font-size: 1.32rem;
+  font-weight: 750;
+  line-height: 1.2;
+}
+
+.inv-list-count-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.24rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid var(--inv-list-border);
+  background: var(--c-surface-alt);
+  color: var(--inv-card-muted);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Desktop row (78px) */
+.inventory-lps .lps-row.inv-product-row {
+  display: flex;
+  align-items: center;
+  gap: 0.72rem;
+  height: 78px;
+  min-height: 78px;
+  padding: 0.5rem 0.8rem;
+  box-sizing: border-box;
+  border: 0;
+}
+
+.inventory-lps .lps-row.inv-product-row::before {
+  inset: 3px 0;
+  border-radius: 13px;
+}
+
+.inventory-lps .lps-row.inv-product-row > * {
+  display: flex;
+  align-items: center;
+}
+
+.inventory-lps .lps-row.inv-product-row .lps-thumb {
+  width: 52px;
+  height: 52px;
+  min-width: 52px;
+  border-radius: 10px;
+  flex: 0 0 52px;
+}
+
+.inventory-lps .inv-info {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start !important;
+  justify-content: center;
+  gap: 0.28rem;
+}
+
+.inventory-lps .inv-info .lps-name {
+  flex: 0 0 auto;
+  width: 100%;
+  font-size: 0.92rem;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inventory-lps .inv-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.inventory-lps .lps-row.inv-product-row .lps-stock {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: var(--c-blue-soft);
+  color: var(--c-accent) !important;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.inventory-lps .lps-row.inv-product-row.low-stock .lps-stock {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b !important;
+}
+
+.inventory-lps .lps-row.inv-product-row.out .lps-stock {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444 !important;
+}
+
+.inventory-lps .lps-row.inv-product-row.out .lps-id {
+  color: var(--lps-text-dim) !important;
+}
+
+.inventory-lps .lps-row.inv-product-row .lps-id {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--lps-text-dim) !important;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.inventory-lps .inv-price-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end !important;
+  justify-content: center;
+  gap: 0.12rem;
+  flex-shrink: 0;
+  text-align: right;
+  padding-left: 0.25rem;
+}
+
+.inventory-lps .inv-price-col .lps-price {
+  font-size: 0.98rem;
+  font-weight: 750;
+  line-height: 1.15;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.inventory-lps .inv-brand-sub {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--inv-card-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 14ch;
+}
+
+.inventory-lps .lps-row.inv-product-row .inv-right-actions {
+  margin-left: 0;
+  gap: 0.38rem;
+}
+
+.inventory-lps .lps-row.inv-product-row .row-edit-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+/* Mobile-first (<= 680px): sin márgenes desperdiciados + tarjeta de 2 zonas 100% legible */
+@media (max-width: 680px) {
+  .inventory-page {
+    padding: 0.6rem 0.15rem 3.8rem !important;
+  }
+
+  .inventory-page .inv-list-article,
+  .inventory-page .inv-groups-article {
+    margin: 0.45rem 0 0 !important;
+    padding: 0.72rem 0.45rem !important;
+    border-radius: 14px !important;
+  }
+
+  .inv-list-article-head {
+    padding: 0 0.25rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .inv-list-article-head h2 {
+    font-size: 1.12rem;
+  }
+
+  .inventory-lps .lps-row.inv-product-row {
+    display: grid !important;
+    grid-template-columns: 52px minmax(0, 1fr) auto;
+    grid-template-rows: 1fr auto;
+    grid-template-areas:
+      "thumb info info"
+      "price price right";
+    column-gap: 0.65rem;
+    row-gap: 0.42rem;
+    align-items: center;
+    height: 136px;
+    min-height: 136px;
+    padding: 0.78rem 0.75rem 0.72rem;
+  }
+
+  .inventory-lps .lps-row.inv-product-row.has-left-action {
+    grid-template-columns: 52px minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "thumb info info info"
+      "price price left right";
+  }
+
+  .inventory-lps .lps-row.inv-product-row::before {
+    inset: 4px 0;
+    border-radius: 14px;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .lps-thumb {
+    grid-area: thumb;
+    width: 52px;
+    height: 52px;
+    min-width: 52px;
+    border-radius: 10px;
+    align-self: center;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .inv-info {
+    grid-area: info;
+    align-self: center;
+    gap: 0.3rem;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .inv-info .lps-name {
+    font-size: 0.88rem;
+    font-weight: 700;
+    line-height: 1.22;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .inv-meta {
+    gap: 0.36rem;
+  }
+
+  /* Barra inferior con línea divisoria 100% recta */
+  .inventory-lps .lps-row.inv-product-row .inv-price-col {
+    grid-area: price;
+    flex-direction: row;
+    align-items: center !important;
+    align-self: stretch;
+    justify-content: flex-start;
+    gap: 0.45rem;
+    padding: 0.44rem 0 0;
+    border-top: 1px solid color-mix(in srgb, var(--inv-list-border) 65%, transparent);
+    min-width: 0;
+    overflow: hidden;
+    text-align: left;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .inv-price-col .lps-price {
+    font-size: 1rem;
+    font-weight: 800;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .inv-brand-sub {
+    font-size: 0.74rem;
+    max-width: none;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .inv-left-action {
+    grid-area: left;
+    padding-top: 0.44rem;
+    border-top: 1px solid color-mix(in srgb, var(--inv-list-border) 65%, transparent);
+    align-self: stretch;
+    align-items: center;
+    margin-left: -0.65rem;
+    padding-left: 0.65rem;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .inv-right-actions {
+    grid-area: right;
+    gap: 0.4rem;
+    padding-top: 0.44rem;
+    border-top: 1px solid color-mix(in srgb, var(--inv-list-border) 65%, transparent);
+    align-self: stretch;
+    align-items: center;
+    margin-left: -0.65rem;
+    padding-left: 0.65rem;
+  }
+
+  .inventory-lps .lps-row.inv-product-row.has-left-action .inv-right-actions {
+    padding-left: 0.4rem;
+  }
+
+  .inventory-lps .lps-row.inv-product-row .row-qstock-btn,
+  .inventory-lps .lps-row.inv-product-row .row-restock-btn,
+  .inventory-lps .lps-row.inv-product-row .row-edit-btn {
+    width: 34px !important;
+    height: 34px !important;
+    border-radius: 9px !important;
+  }
+
+  .inventory-lps .lps-row.inv-grp-member {
+    margin-left: 0.5rem;
+    width: calc(100% - 0.5rem);
+  }
+
+  .inventory-lps .lps-row.inv-grp-member::after {
+    left: -0.5rem;
+  }
+}

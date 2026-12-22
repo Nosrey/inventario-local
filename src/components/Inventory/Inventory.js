@@ -214,6 +214,26 @@ function Inventory({ user }) {
   const [viewerSrc, setViewerSrc] = useState(null);
   const [quickStockProduct, setQuickStockProduct] = useState(null);
   const [togglingRestockId, setTogglingRestockId] = useState(null);
+  const [isMobileList, setIsMobileList] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 680 : false
+  );
+  const [mobileListHeight, setMobileListHeight] = useState(() =>
+    typeof window !== 'undefined' ? Math.max(460, Math.min(720, window.innerHeight - 230)) : 560
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => {
+      setIsMobileList(window.innerWidth <= 680);
+      setMobileListHeight(Math.max(460, Math.min(720, window.innerHeight - 230)));
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [groupModal, setGroupModal] = useState({ open: false, products: [], existingGroup: null });
@@ -1312,7 +1332,7 @@ function Inventory({ user }) {
           {notification.message}
         </div>
       )}
-      <section className="inventory-page" style={{ width: "100%", margin: '0 auto', padding: '2rem 1rem' }}>
+      <section className="inventory-page">
         <header>
           <h1>Inventario de Productos</h1>
           <p className="muted">Consulta y gestiona los productos disponibles.</p>
@@ -1734,17 +1754,22 @@ function Inventory({ user }) {
             </nav>
 
             {selectedInventory && (
-              <article key={selectedInventory.id}>
-                <h2 style={{ textTransform: 'capitalize' }}>{selectedInventory.name || selectedInventory.id}</h2>
+              <article key={selectedInventory.id} className="inv-list-article">
+                <div className="inv-list-article-head">
+                  <h2 style={{ textTransform: 'capitalize' }}>{selectedInventory.name || selectedInventory.id}</h2>
+                  <span className="inv-list-count-chip">
+                    {filteredAndSortedKeys.length.toLocaleString('es-VE')} {filteredAndSortedKeys.length === 1 ? 'prod.' : 'prods.'}
+                  </span>
+                </div>
                 {filteredAndSortedKeys.length === 0 ? (
                   <p>{emptyListMessage}</p>
                 ) : (
                   <div className="inventory-lps" style={{ width: '100%' }}>
                     <List
                       className="rw-outer"
-                      height={600}
+                      height={isMobileList ? mobileListHeight : 600}
                       itemCount={filteredAndSortedKeys.length}
-                      itemSize={74} /* altura en ProductSearchModal: --lps-row-height (74). Ajusta si quieres más espacio */
+                      itemSize={isMobileList ? 136 : 78}
                       width={'100%'}
                     >
                       {({ index, style }) => {
@@ -1752,11 +1777,13 @@ function Inventory({ user }) {
                         const productInfo = productsMap[productDocId];
                         const inventoryProductData = selectedInventory?.products?.[productDocId];
                         const quantity = Number(inventoryProductData?.quantity) || 0;
+                        const lowStock = quantity > 0 && quantity <= 3;
                         const brand = brands.find(b => b.id === productInfo?.brandId);
                         const hasImage = hasProductPhoto(productInfo);
                         const priceLabel = productInfo?.price != null ? `$${Number(productInfo.price).toFixed(2)}` : 'N/A';
                         const isRestock = productInfo?.needsRestock === true;
                         const isSelected = selectMode && selectedIds.has(productDocId);
+                        const hasLeftAction = selectMode || canQuickEditStock;
                         const groupObj = productInfo?.groupId ? productGroupsMap?.[productInfo.groupId] : null;
                         const prevDocId = index > 0 ? filteredAndSortedKeys[index - 1] : null;
                         const nextDocId = index < filteredAndSortedKeys.length - 1 ? filteredAndSortedKeys[index + 1] : null;
@@ -1775,7 +1802,7 @@ function Inventory({ user }) {
                         return (
                           <div key={productDocId} style={style}>
                             <div
-                              className={`lps-row${quantity === 0 ? ' out' : ''}${isRestock ? ' inv-row-restock' : ''}${isSelected ? ' inv-row-selected' : ''}${grpPosClass}`}
+                              className={`lps-row inv-product-row${hasLeftAction ? ' has-left-action' : ''}${quantity === 0 ? ' out' : ''}${lowStock ? ' low-stock' : ''}${isRestock ? ' inv-row-restock' : ''}${isSelected ? ' inv-row-selected' : ''}${grpPosClass}`}
                               role="article"
                               aria-label={productInfo?.name || 'Producto'}
                               onClick={() => {
@@ -1814,7 +1841,7 @@ function Inventory({ user }) {
                                 </div>
                               ))}
 
-                              <div className="lps-thumb" style={{ flex: '0 0 54px' }}>
+                              <div className="lps-thumb">
                                 {hasImage ? (
                                   <img
                                     src={productInfo.thumbnail || productInfo.image}
@@ -1833,14 +1860,13 @@ function Inventory({ user }) {
                                 )}
                               </div>
 
-                              <div className="lps-main">
-                                <div className="lps-line1">
-                                  <span className="lps-name">{productInfo?.name || 'N/A'}</span>
-                                  <span className="lps-price">{priceLabel}</span>
-                                </div>
-                                <div className="lps-line2">
-                                  <span className="lps-id">ID: {productInfo?.id ?? 'N/A'}</span>
-                                  <span className="lps-stock">Stock: {quantity}</span>
+                              <div className="inv-info">
+                                <span className="lps-name">{productInfo?.name || 'N/A'}</span>
+                                <div className="inv-meta">
+                                  <span className="lps-stock">
+                                    {quantity === 0 ? 'Sin stock' : `Stock: ${quantity}`}
+                                  </span>
+                                  <span className="lps-id">ID {productInfo?.id ?? 'N/A'}</span>
                                   {groupObj && (
                                     <button
                                       type="button"
@@ -1868,10 +1894,16 @@ function Inventory({ user }) {
                                   {showSalesUnits && (
                                     <span className="lps-sales">{salesCounts[productDocId] || 0} uds</span>
                                   )}
-                                  <span className="lps-price-bs" aria-hidden="true" style={{ marginLeft: '0.6rem', color: 'var(--lps-text-dim)', fontSize: '0.86rem' }}>
-                                    {brand?.name || '-'}
-                                  </span>
                                 </div>
+                              </div>
+
+                              <div className="inv-price-col">
+                                <span className="lps-price">{priceLabel}</span>
+                                {brand?.name && (
+                                  <span className="inv-brand-sub" title={brand.name}>
+                                    {brand.name}
+                                  </span>
+                                )}
                               </div>
 
                               <div className="inv-right-actions">
@@ -1883,12 +1915,18 @@ function Inventory({ user }) {
                                   title={isRestock ? 'Quitar de Por traer' : 'Marcar como Por traer'}
                                   aria-label={isRestock ? `Quitar ${productInfo?.name || ''} de Por traer` : `Marcar ${productInfo?.name || ''} como Por traer`}
                                 >
-                                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill={isRestock ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill={isRestock ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
                                   </svg>
                                 </button>
-                                <button onClick={(e) => { e.stopPropagation(); handleEditClick(productDocId); }} className="outline secondary row-edit-btn" aria-label={`Editar ${productInfo?.name || ''}`}>
-                                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); handleEditClick(productDocId); }}
+                                  className="outline secondary row-edit-btn"
+                                  title={`Editar ${productInfo?.name || ''}`}
+                                  aria-label={`Editar ${productInfo?.name || ''}`}
+                                >
+                                  <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
                                 </button>
                               </div>
                             </div>
