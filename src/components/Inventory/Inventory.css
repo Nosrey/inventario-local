@@ -190,8 +190,12 @@
   border-color: var(--c-accent);
 }
 
-/* evitar que react-window provoque scroll horizontal propio */
-.rw-outer { overflow-x: hidden !important; }
+/* evitar que react-window provoque scroll horizontal propio o arrastre la página */
+.rw-outer {
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
 
 /* --- Overrides ProductSearchModal reuse (kept for desktop consistency) --- */
 .inventory-lps .lps-row { align-items: center; box-sizing: border-box; height: 74px; min-height: 74px; padding: 0 0.65rem; }
@@ -1464,13 +1468,13 @@ html.inventory-bg, body.inventory-bg {
 /* Mobile-first (<= 680px): sin márgenes desperdiciados + tarjeta de 2 zonas 100% legible */
 @media (max-width: 680px) {
   .inventory-page {
-    padding: 0.6rem 0.15rem 3.8rem !important;
+    padding: 0.55rem 0.15rem 0.75rem !important;
   }
 
   .inventory-page .inv-list-article,
   .inventory-page .inv-groups-article {
-    margin: 0.45rem 0 0 !important;
-    padding: 0.72rem 0.45rem !important;
+    margin: 0.4rem 0 0 !important;
+    padding: 0.65rem 0.45rem 0.5rem !important;
     border-radius: 14px !important;
   }
 

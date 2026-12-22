@@ -218,14 +218,14 @@ function Inventory({ user }) {
     typeof window !== 'undefined' ? window.innerWidth <= 680 : false
   );
   const [mobileListHeight, setMobileListHeight] = useState(() =>
-    typeof window !== 'undefined' ? Math.max(460, Math.min(720, window.innerHeight - 230)) : 560
+    typeof window !== 'undefined' ? Math.max(480, window.innerHeight - 138) : 600
   );
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const onResize = () => {
       setIsMobileList(window.innerWidth <= 680);
-      setMobileListHeight(Math.max(460, Math.min(720, window.innerHeight - 230)));
+      setMobileListHeight(Math.max(480, window.innerHeight - 138));
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
