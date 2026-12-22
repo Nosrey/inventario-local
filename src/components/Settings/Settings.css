@@ -587,3 +587,137 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Tipos de Inventario (Punto de venta vs Almacén) */
+.settings-inv-roles-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.settings-inv-role-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  padding: 0.78rem 0.95rem;
+  border-radius: 12px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-surface-alt);
+  transition: border-color 0.15s ease;
+}
+
+.settings-inv-role-row.is-warehouse {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.settings-inv-role-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.settings-inv-role-name-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.settings-inv-role-name-line strong {
+  font-size: 0.94rem;
+  color: var(--c-text);
+}
+
+.settings-inv-role-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.settings-inv-role-pill.pos {
+  background: var(--c-blue-soft);
+  color: var(--c-accent);
+  border: 1px solid var(--c-blue-border-strong, var(--c-accent));
+}
+
+.settings-inv-role-pill.warehouse {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.settings-inv-role-sub {
+  font-size: 0.76rem;
+  color: var(--c-text-dim);
+  line-height: 1.35;
+}
+
+.settings-role-segment {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem;
+  border-radius: 10px;
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+.settings-role-seg-btn {
+  width: auto !important;
+  margin: 0 !important;
+  padding: 0.38rem 0.72rem !important;
+  border-radius: 8px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: var(--c-text-dim) !important;
+  font-size: 0.76rem !important;
+  font-weight: 700 !important;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.settings-role-seg-btn.active {
+  background: var(--c-accent) !important;
+  color: #ffffff !important;
+}
+
+.settings-role-seg-btn.active.is-warehouse {
+  background: #d97706 !important;
+  color: #ffffff !important;
+}
+
+.settings-inline-warn {
+  padding: 0.72rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+@media (max-width: 680px) {
+  .settings-inv-role-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .settings-role-segment {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .settings-role-seg-btn {
+    width: 100% !important;
+    text-align: center;
+  }
+}

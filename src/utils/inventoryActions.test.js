@@ -1,6 +1,13 @@
 import {
   buildProductEditChanges,
+  buildTransferFingerprint,
   formatRestockClipboardList,
+  getDefaultPosInventory,
+  getDefaultWarehouseInventory,
+  getInventoryRole,
+  INVENTORY_ROLES,
+  isPosInventory,
+  isWarehouseInventory,
   isProductHiddenByOutOfStockAge,
 } from './inventoryActions';
 import {
@@ -53,6 +60,46 @@ describe('inventoryActions helpers', () => {
     expect(isProductHiddenByOutOfStockAge({ createdAt: now - 10 * day }, 0, 45, now)).toBe(false);
     // Disabled when threshold is 0
     expect(isProductHiddenByOutOfStockAge({ outOfStockSince: now - 200 * day }, 0, 0, now)).toBe(false);
+  });
+
+  test('inventory role helpers default safely to POS and distinguish warehouse inventories', () => {
+    const invs = [
+      { id: 'dep', name: 'Depósito', role: INVENTORY_ROLES.WAREHOUSE },
+      { id: 'loc', name: 'Local' }, // legacy without role defaults to POS
+      { id: 'loc2', name: 'Sucursal 2', role: INVENTORY_ROLES.POS },
+    ];
+    expect(getInventoryRole(invs[0])).toBe('warehouse');
+    expect(isWarehouseInventory(invs[0])).toBe(true);
+    expect(isPosInventory(invs[0])).toBe(false);
+
+    expect(getInventoryRole(invs[1])).toBe('pos');
+    expect(isPosInventory(invs[1])).toBe(true);
+    expect(isWarehouseInventory(invs[1])).toBe(false);
+
+    expect(getDefaultPosInventory(invs)?.id).toBe('loc');
+    expect(getDefaultWarehouseInventory(invs, 'loc')?.id).toBe('dep');
+    // When excluding the only warehouse, falls back to another inventory
+    expect(getDefaultWarehouseInventory(invs, 'dep')?.id).toBe('loc');
+  });
+
+  test('buildTransferFingerprint is deterministic regardless of item key order', () => {
+    const fpA = buildTransferFingerprint({
+      fromInventoryId: 'dep',
+      toInventoryId: 'loc',
+      sums: { p2: 3, p1: 5 },
+    });
+    const fpB = buildTransferFingerprint({
+      fromInventoryId: 'dep',
+      toInventoryId: 'loc',
+      sums: { p1: 5, p2: 3 },
+    });
+    const fpDiff = buildTransferFingerprint({
+      fromInventoryId: 'dep',
+      toInventoryId: 'loc',
+      sums: { p1: 5, p2: 4 },
+    });
+    expect(fpA).toBe(fpB);
+    expect(fpA).not.toBe(fpDiff);
   });
 });
 

@@ -92,6 +92,7 @@ export function formatEditDiffs(ed, brandsMap = {}) {
 
 export function getEditTypeLabel(type) {
   if (type === 'quick_stock_adjust') return 'Ajuste rápido';
+  if (type === 'quick_restock') return 'Reposición rápida';
   if (type === 'product_create') return 'Creación';
   if (type === 'product_delete') return 'Eliminación';
   if (type === 'group_update') return 'Grupo de variantes';
@@ -191,7 +192,8 @@ export function extractProductEvents({
       userId: tr.userId || null,
       refunded: !!tr.refunded,
       inventoryName: `${tr.fromInventoryName || tr.fromInventoryId || '?'} → ${tr.toInventoryName || tr.toInventoryId || '?'}`,
-      title: 'Transferencia entre inventarios',
+      title: tr.isQuickRestock ? 'Reposición rápida desde almacén' : 'Transferencia entre inventarios',
+      reason: tr.reason || '',
       qtyDelta: totalQty,
       unitsTransferred: tr.refunded ? 0 : totalQty,
       diffs: [],
@@ -199,7 +201,9 @@ export function extractProductEvents({
   }
 
   // 4) Inventory edits / quick stock adjustments / create / delete
+  // Skip `quick_restock` here because it is already displayed as a revertible transfer above
   for (const ed of inventoryEdits || []) {
+    if (ed.type === 'quick_restock') continue;
     const ts = toMillisSafe(ed.createdAt);
     const diffs = formatEditDiffs(ed, brandsMap);
 

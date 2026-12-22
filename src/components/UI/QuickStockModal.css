@@ -259,6 +259,112 @@
   border-top: 1px solid var(--c-border, #d5e0ec);
 }
 
+/* Bloque limpio y compacto de Reposición rápida (descuenta de Depósito/Almacén) */
+.qsm-restock-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  padding: 0.65rem 0.78rem;
+  border-radius: 10px;
+  border: 1px solid var(--c-border, #d5e0ec);
+  background: var(--c-bg, #f5f8fc);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.qsm-restock-box.is-active {
+  border-color: color-mix(in srgb, var(--c-accent, #2879d0) 48%, transparent);
+  background: color-mix(in srgb, var(--c-accent, #2879d0) 8%, var(--c-bg, #f5f8fc));
+}
+
+.qsm-restock-box.is-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.qsm-restock-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.qsm-restock-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0 !important;
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: var(--c-text, #17263a);
+}
+
+.qsm-restock-toggle input[type='checkbox'] {
+  width: 1rem !important;
+  height: 1rem !important;
+  margin: 0 !important;
+  accent-color: var(--c-accent, #2879d0);
+  flex-shrink: 0;
+}
+
+.qsm-restock-src-select {
+  width: auto !important;
+  margin: 0 !important;
+  padding: 0.22rem 1.7rem 0.22rem 0.55rem !important;
+  height: 28px !important;
+  min-height: 0 !important;
+  font-size: 0.74rem !important;
+  border-radius: 7px !important;
+  border: 1px solid var(--c-border, #d5e0ec) !important;
+  background-color: var(--c-surface, #ffffff) !important;
+  color: var(--c-text, #17263a) !important;
+}
+
+.qsm-restock-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+  font-size: 0.76rem;
+}
+
+.qsm-flow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.18rem 0.52rem;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.qsm-flow-pill.src {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+
+.qsm-flow-pill.dst {
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+}
+
+.qsm-flow-arrow {
+  color: var(--c-text-dim, #64758b);
+  font-weight: 700;
+}
+
+.qsm-restock-hint {
+  font-size: 0.74rem;
+  color: var(--c-text-dim, #64758b);
+}
+
+.qsm-restock-warn {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: #f59e0b;
+  font-weight: 600;
+}
+
 .qsm-btn {
   width: auto !important;
   margin: 0 !important;

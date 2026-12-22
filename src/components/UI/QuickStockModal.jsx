@@ -1,11 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { quickAdjustProductStock } from '../../utils/inventoryActions';
+import {
+  getDefaultWarehouseInventory,
+  isWarehouseInventory,
+  quickAdjustProductStock,
+  quickRestockFromInventory,
+} from '../../utils/inventoryActions';
 import './QuickStockModal.css';
 
+const RESTOCK_REASON = 'Reposición rápida';
 const QUICK_REASONS = [
   'Conteo físico',
   'Dañado / merma',
-  'Reposición rápida',
+  RESTOCK_REASON,
 ];
 
 function QuickStockModal({
@@ -26,6 +32,8 @@ function QuickStockModal({
   );
 
   const [selectedInvId, setSelectedInvId] = useState('');
+  const [sourceInvId, setSourceInvId] = useState('');
+  const [deductFromSource, setDeductFromSource] = useState(false);
   const [qtyInput, setQtyInput] = useState('0');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -39,10 +47,30 @@ function QuickStockModal({
     [realInventories, selectedInvId]
   );
 
+  const otherInventories = useMemo(
+    () => realInventories.filter((i) => i.id !== currentInvObj?.id),
+    [realInventories, currentInvObj?.id]
+  );
+
+  const defaultSourceInv = useMemo(
+    () => getDefaultWarehouseInventory(realInventories, currentInvObj?.id || null),
+    [realInventories, currentInvObj?.id]
+  );
+
+  const sourceInvObj = useMemo(
+    () => otherInventories.find((i) => i.id === sourceInvId) || defaultSourceInv || null,
+    [otherInventories, sourceInvId, defaultSourceInv]
+  );
+
   const currentQty = useMemo(() => {
     if (!currentInvObj || !productDocId) return 0;
     return Math.max(0, Math.trunc(Number(currentInvObj?.products?.[productDocId]?.quantity) || 0));
   }, [currentInvObj, productDocId]);
+
+  const sourceQty = useMemo(() => {
+    if (!sourceInvObj || !productDocId) return 0;
+    return Math.max(0, Math.trunc(Number(sourceInvObj?.products?.[productDocId]?.quantity) || 0));
+  }, [sourceInvObj, productDocId]);
 
   useEffect(() => {
     if (!isOpen || !productDocId) return;
@@ -53,6 +81,9 @@ function QuickStockModal({
     setSelectedInvId(picked);
     const inv = realInventories.find((i) => i.id === picked);
     const qty = Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+    const defSrc = getDefaultWarehouseInventory(realInventories, picked);
+    setSourceInvId(defSrc?.id || '');
+    setDeductFromSource(false);
     setQtyInput(String(qty));
     setReason('');
     setLocalError('');
@@ -64,11 +95,13 @@ function QuickStockModal({
     return () => clearTimeout(t);
   }, [isOpen, productDocId, initialInventoryId, realInventories]);
 
-  // Sync qty input when user switches inventory inside the modal
+  // Sync qty input and default warehouse source when user switches target inventory
   const handleInventorySwitch = (nextInvId) => {
     setSelectedInvId(nextInvId);
     const inv = realInventories.find((i) => i.id === nextInvId);
     const qty = Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+    const defSrc = getDefaultWarehouseInventory(realInventories, nextInvId);
+    setSourceInvId(defSrc?.id || '');
     setQtyInput(String(qty));
     setLocalError('');
   };
@@ -91,10 +124,33 @@ function QuickStockModal({
   const isValidQty = Number.isFinite(parsedNext) && parsedNext >= 0;
   const delta = isValidQty ? parsedNext - currentQty : 0;
 
+  const canDeductFromSource = Boolean(sourceInvObj && otherInventories.length > 0);
+  const isRestockReason = reason === RESTOCK_REASON;
+  const showRestockBox = isRestockReason && canDeductFromSource && delta >= 0;
+  const willExecuteRestockTransfer = showRestockBox && deductFromSource && delta > 0;
+  const previewDeducted = willExecuteRestockTransfer ? Math.min(sourceQty, delta) : 0;
+  const previewSourceAfter = Math.max(0, sourceQty - previewDeducted);
+  const sourceShortfall = willExecuteRestockTransfer && sourceQty < delta ? delta - sourceQty : 0;
+
   const stepQty = (deltaStep) => {
     const base = isValidQty ? parsedNext : currentQty;
     setQtyInput(String(Math.max(0, base + deltaStep)));
     setLocalError('');
+  };
+
+  const handleSelectReasonChip = (chipReason) => {
+    setLocalError('');
+    if (reason === chipReason) {
+      setReason('');
+      setDeductFromSource(false);
+      return;
+    }
+    setReason(chipReason);
+    if (chipReason === RESTOCK_REASON && canDeductFromSource) {
+      setDeductFromSource(true);
+    } else {
+      setDeductFromSource(false);
+    }
   };
 
   const handleSave = async (e) => {
@@ -120,22 +176,39 @@ function QuickStockModal({
     setSaving(true);
     setLocalError('');
     try {
-      const otherInventoriesStock = realInventories.reduce((acc, inv) => {
-        if (inv.id === currentInvObj.id) return acc;
-        return acc + Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
-      }, 0);
-      const res = await quickAdjustProductStock({
-        db,
-        user,
-        productDocId,
-        productNumericId: product.id ?? null,
-        productName: product.name || '',
-        inventoryId: currentInvObj.id,
-        inventoryName: currentInvObj.name || currentInvObj.id,
-        nextQuantity: parsedNext,
-        otherInventoriesStock,
-        reason,
-      });
+      let res;
+      if (willExecuteRestockTransfer && sourceInvObj) {
+        res = await quickRestockFromInventory({
+          db,
+          user,
+          productDocId,
+          productNumericId: product.id ?? null,
+          productName: product.name || '',
+          sourceInventoryId: sourceInvObj.id,
+          sourceInventoryName: sourceInvObj.name || sourceInvObj.id,
+          targetInventoryId: currentInvObj.id,
+          targetInventoryName: currentInvObj.name || currentInvObj.id,
+          quantityToAdd: delta,
+          reason: reason || RESTOCK_REASON,
+        });
+      } else {
+        const otherInventoriesStock = realInventories.reduce((acc, inv) => {
+          if (inv.id === currentInvObj.id) return acc;
+          return acc + Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+        }, 0);
+        res = await quickAdjustProductStock({
+          db,
+          user,
+          productDocId,
+          productNumericId: product.id ?? null,
+          productName: product.name || '',
+          inventoryId: currentInvObj.id,
+          inventoryName: currentInvObj.name || currentInvObj.id,
+          nextQuantity: parsedNext,
+          otherInventoriesStock,
+          reason,
+        });
+      }
       if (onSuccess) {
         onSuccess({
           ...res,
@@ -283,18 +356,84 @@ function QuickStockModal({
           </label>
 
           <div className="qsm-reason-chips">
-            {QUICK_REASONS.map((r) => (
-              <button
-                key={r}
-                type="button"
-                className={`qsm-reason-chip${reason === r ? ' active' : ''}`}
-                onClick={() => setReason((prev) => (prev === r ? '' : r))}
-                disabled={saving}
-              >
-                {r}
-              </button>
-            ))}
+            {QUICK_REASONS.map((r) => {
+              const isRestockChip = r === RESTOCK_REASON;
+              return (
+                <button
+                  key={r}
+                  type="button"
+                  className={`qsm-reason-chip${reason === r ? ' active' : ''}${isRestockChip ? ' is-restock' : ''}`}
+                  onClick={() => handleSelectReasonChip(r)}
+                  disabled={saving}
+                >
+                  {isRestockChip && canDeductFromSource ? `⇄ ${r}` : r}
+                </button>
+              );
+            })}
           </div>
+
+          {showRestockBox && sourceInvObj && (
+            <div className={`qsm-restock-box${deductFromSource ? ' is-active' : ''}${sourceShortfall > 0 ? ' is-warn' : ''}`}>
+              <div className="qsm-restock-top">
+                <label className="qsm-restock-toggle">
+                  <input
+                    type="checkbox"
+                    checked={deductFromSource}
+                    onChange={(e) => setDeductFromSource(e.target.checked)}
+                    disabled={saving}
+                  />
+                  <span>
+                    Descontar de <strong>{sourceInvObj.name || sourceInvObj.id}</strong>
+                    {isWarehouseInventory(sourceInvObj) ? ' (Almacén)' : ''}
+                  </span>
+                </label>
+                {otherInventories.length > 1 && deductFromSource && (
+                  <select
+                    className="qsm-restock-src-select"
+                    value={sourceInvObj.id}
+                    onChange={(e) => setSourceInvId(e.target.value)}
+                    disabled={saving}
+                    aria-label="Inventario origen de reposición"
+                  >
+                    {otherInventories.map((inv) => {
+                      const q = Math.max(0, Math.trunc(Number(inv?.products?.[productDocId]?.quantity) || 0));
+                      return (
+                        <option key={inv.id} value={inv.id}>
+                          {inv.name} ({q})
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+              </div>
+
+              {deductFromSource && (
+                <div className="qsm-restock-preview">
+                  {delta > 0 ? (
+                    <>
+                      <span className="qsm-flow-pill src">
+                        {sourceInvObj.name}: {sourceQty} → <strong>{previewSourceAfter}</strong>
+                      </span>
+                      <span className="qsm-flow-arrow" aria-hidden="true">→</span>
+                      <span className="qsm-flow-pill dst">
+                        {currentInvObj?.name}: {currentQty} → <strong>{parsedNext}</strong>
+                      </span>
+                    </>
+                  ) : (
+                    <span className="qsm-restock-hint">
+                      Sube la cantidad (+1, +5, +10) para transferir desde {sourceInvObj.name} (disponible: {sourceQty}).
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {deductFromSource && sourceShortfall > 0 && (
+                <div className="qsm-restock-warn">
+                  ⚠ {sourceInvObj.name} solo tiene {sourceQty} uds: quedará en 0 (se descontarán {previewDeducted} y se sumarán {delta} en {currentInvObj?.name}).
+                </div>
+              )}
+            </div>
+          )}
 
           {localError && <div className="qsm-error" role="alert">{localError}</div>}
         </div>
@@ -308,7 +447,13 @@ function QuickStockModal({
             className="qsm-btn primary"
             disabled={saving || !isValidQty || delta === 0}
           >
-            {saving ? 'Guardando...' : delta === 0 ? 'Sin cambios' : `Guardar (${currentQty} → ${parsedNext})`}
+            {saving
+              ? 'Guardando...'
+              : delta === 0
+                ? 'Sin cambios'
+                : willExecuteRestockTransfer && sourceInvObj
+                  ? `Reponer desde ${sourceInvObj.name} (+${delta})`
+                  : `Guardar (${currentQty} → ${parsedNext})`}
           </button>
         </div>
       </form>

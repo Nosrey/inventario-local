@@ -5,6 +5,8 @@ import { useData } from '../../context/DataProvider.jsx';
 import { calculateAmounts, formatBs, formatUSD, safeNumber } from '../../utils/currency';
 import {
   DEFAULT_HIDE_OUT_OF_STOCK_DAYS,
+  getInventoryRole,
+  INVENTORY_ROLES,
   isProductHiddenByOutOfStockAge,
 } from '../../utils/inventoryActions';
 import ExcelImporter from './ExcelImporter.js';
@@ -94,6 +96,8 @@ function Settings({ user }) {
   const [isSavingUser, setIsSavingUser] = useState(false);
   const [isSavingRates, setIsSavingRates] = useState(false);
   const [savingPrefKey, setSavingPrefKey] = useState(null);
+  const [savingInvRoleId, setSavingInvRoleId] = useState(null);
+  const [invRoleOverrides, setInvRoleOverrides] = useState({});
   const [error, setError] = useState(null);
   const [notification, setNotification] = useState({ message: '', type: '' });
   const noticeTimerRef = useRef(null);
@@ -442,6 +446,62 @@ function Settings({ user }) {
     showNotification(`${count} producto(s) importados con éxito al inventario "${invName || 'Local'}".`, 'success', 5000);
   };
 
+  const realInventories = useMemo(
+    () => (inventories || []).filter((i) => i && i.id && i.id !== 'total'),
+    [inventories]
+  );
+
+  const getEffectiveInvRole = useCallback(
+    (inv) => {
+      if (!inv) return INVENTORY_ROLES.POS;
+      if (invRoleOverrides[inv.id]) return invRoleOverrides[inv.id];
+      return getInventoryRole(inv);
+    },
+    [invRoleOverrides]
+  );
+
+  const posCount = useMemo(
+    () => realInventories.filter((inv) => getEffectiveInvRole(inv) === INVENTORY_ROLES.POS).length,
+    [realInventories, getEffectiveInvRole]
+  );
+
+  const handleInventoryRoleChange = async (inv, nextRole) => {
+    if (!inv?.id) return;
+    const currentRole = getEffectiveInvRole(inv);
+    if (currentRole === nextRole) return;
+    if (!isOnline) {
+      showNotification('Sin conexión: necesitas internet para cambiar el tipo de inventario.', 'error', 4500);
+      return;
+    }
+
+    setInvRoleOverrides((prev) => ({ ...prev, [inv.id]: nextRole }));
+    setSavingInvRoleId(inv.id);
+    try {
+      await setDoc(
+        doc(db, 'inventories', inv.id),
+        { role: nextRole, roleUpdatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      showNotification(
+        nextRole === INVENTORY_ROLES.WAREHOUSE
+          ? `"${inv.name || inv.id}" ahora es Almacén (bloqueado para ventas en Caja).`
+          : `"${inv.name || inv.id}" ahora es Punto de venta (habilitado en Caja).`,
+        'success',
+        3600
+      );
+    } catch (err) {
+      console.error('Error guardando tipo de inventario:', err);
+      setInvRoleOverrides((prev) => {
+        const copy = { ...prev };
+        delete copy[inv.id];
+        return copy;
+      });
+      showNotification('No se pudo actualizar el tipo de inventario.', 'error', 4000);
+    } finally {
+      setSavingInvRoleId(null);
+    }
+  };
+
   const roleLabel = ACCESS_ROLE_LABELS[accessLevel] || `Nivel ${accessLevel}`;
 
   return (
@@ -679,6 +739,79 @@ function Settings({ user }) {
                     </button>
                   </div>
                 </form>
+              )}
+
+              {/* 1c. Tipos de Inventario: Punto de venta vs Almacén (solo accessLevel >= 3) */}
+              {accessLevel >= 3 && realInventories.length > 0 && (
+                <div className="settings-card">
+                  <div className="settings-card-head">
+                    <div>
+                      <h3>Tipos de Inventario</h3>
+                      <p>
+                        Diferencia qué inventarios pueden registrar ventas en Caja y cuáles son de almacén/depósito
+                        (solo consulta, transferencias y origen de reposición rápida).
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="settings-inv-roles-list">
+                    {realInventories.map((inv) => {
+                      const role = getEffectiveInvRole(inv);
+                      const isWarehouse = role === INVENTORY_ROLES.WAREHOUSE;
+                      const isSavingThis = savingInvRoleId === inv.id;
+                      const totalUnits = Object.values(inv.products || {}).reduce(
+                        (acc, entry) => acc + Math.max(0, Number(entry?.quantity) || 0),
+                        0
+                      );
+                      return (
+                        <div
+                          key={inv.id}
+                          className={`settings-inv-role-row${isWarehouse ? ' is-warehouse' : ' is-pos'}`}
+                        >
+                          <div className="settings-inv-role-info">
+                            <div className="settings-inv-role-name-line">
+                              <strong>{inv.name || inv.id}</strong>
+                              <span className={`settings-inv-role-pill ${isWarehouse ? 'warehouse' : 'pos'}`}>
+                                {isWarehouse ? 'Almacén' : 'Punto de venta'}
+                              </span>
+                            </div>
+                            <span className="settings-inv-role-sub">
+                              {totalUnits.toLocaleString('es-VE')} uds en stock ·{' '}
+                              {isWarehouse
+                                ? 'No permite ventas en Caja (solo consulta y origen de reposición)'
+                                : 'Habilitado para vender en Caja'}
+                            </span>
+                          </div>
+
+                          <div className="settings-role-segment" role="group" aria-label={`Tipo de ${inv.name || inv.id}`}>
+                            <button
+                              type="button"
+                              className={`settings-role-seg-btn${!isWarehouse ? ' active' : ''}`}
+                              disabled={isSavingThis}
+                              onClick={() => handleInventoryRoleChange(inv, INVENTORY_ROLES.POS)}
+                            >
+                              Punto de venta
+                            </button>
+                            <button
+                              type="button"
+                              className={`settings-role-seg-btn${isWarehouse ? ' active is-warehouse' : ''}`}
+                              disabled={isSavingThis}
+                              onClick={() => handleInventoryRoleChange(inv, INVENTORY_ROLES.WAREHOUSE)}
+                            >
+                              Almacén
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {posCount === 0 && (
+                    <div className="settings-inline-warn" role="alert">
+                      ⚠ Ningún inventario está marcado como Punto de venta. Marca al menos uno para poder registrar ventas en Caja.
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* 2. Preferencias de Caja (disponible para todos los usuarios) */}

@@ -6,7 +6,12 @@ import { db } from '../../../firebase.js';
 import PhotoPromptModal from '../PhotoPromptModal/PhotoPromptModal.js';
 import QuickStockModal from '../../UI/QuickStockModal.jsx';
 import { useData } from '../../../context/DataProvider.jsx';
-import { toggleProductNeedsRestock } from '../../../utils/inventoryActions.js';
+import {
+  getDefaultPosInventory,
+  isPosInventory,
+  isWarehouseInventory,
+  toggleProductNeedsRestock,
+} from '../../../utils/inventoryActions.js';
 import { calculateAmounts, formatBs } from '../../../utils/currency.js';
 
 /*
@@ -53,20 +58,33 @@ function ProductSearchModal({
   const [photoPrompt, setPhotoPrompt] = useState(null); // { product } or null
   const [quickStockProduct, setQuickStockProduct] = useState(null);
   const [togglingRestockId, setTogglingRestockId] = useState(null);
+  const [viewInventoryId, setViewInventoryId] = useState(activeInventoryId || '');
+
+  // Keep viewInventoryId synced with Cashier's activeInventoryId whenever modal opens or Cashier switches
+  useEffect(() => {
+    if (isOpen) {
+      setViewInventoryId(activeInventoryId || '');
+    }
+  }, [isOpen, activeInventoryId]);
 
   // Virtualization state
+  const listWrapperRef = useRef(null);
   const listRef = useRef(null);
   const backdropRef = useRef(null);
   const inputRef = useRef(null);
   const qtyInputRef = useRef(null);
 
   const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(420);
   const [rowHeight, setRowHeight] = useState(74); // fallback; se ajusta tras montar
 
-  // Debounce búsqueda
+  // Debounce búsqueda y resetear scroll a 0 para evitar saltos/parpadeos al acortar resultados
   useEffect(() => {
-    const h = setTimeout(() => setSearch(rawSearch), DEBOUNCE_MS);
+    const h = setTimeout(() => {
+      setSearch(rawSearch);
+      setScrollTop(0);
+      if (listRef.current) listRef.current.scrollTop = 0;
+    }, DEBOUNCE_MS);
     return () => clearTimeout(h);
   }, [rawSearch]);
 
@@ -120,44 +138,68 @@ function ProductSearchModal({
     return () => window.removeEventListener('keydown', handler);
   }, [isOpen, onClose, qtyDialog, photoPrompt, quickStockProduct]);
 
-  // Inventario activo
+  // Inventario visualizado (puede ser un Almacén en modo solo consulta sin afectar el carrito de Caja)
+  const effectiveInventoryId = viewInventoryId || activeInventoryId || '';
   const activeInventory = useMemo(
-    () => inventories.find(i => i.id === activeInventoryId),
-    [inventories, activeInventoryId]
+    () => inventories.find(i => i.id === effectiveInventoryId),
+    [inventories, effectiveInventoryId]
   );
+  const isViewingWarehouse = isWarehouseInventory(activeInventory);
+  const isViewingCashierInv = effectiveInventoryId === activeInventoryId;
+  const fallbackPosInventory = useMemo(() => {
+    const candidate = getDefaultPosInventory(inventories);
+    return candidate && isPosInventory(candidate) ? candidate : null;
+  }, [inventories]);
   const inventoryProductMap = activeInventory?.products || null;
 
-  // Mapa rápido docId -> cantidad en carrito (para restar stock disponible)
+  // Mapa rápido docId -> cantidad en carrito (solo aplica al inventario activo de venta)
   const cartQtyMap = useMemo(() => {
     const m = Object.create(null);
+    if (!isViewingCashierInv) return m;
     if (Array.isArray(cart)) {
       for (const item of cart) {
         if (item?.docId) m[item.docId] = (m[item.docId] || 0) + (item.quantity || 0);
       }
     }
     return m;
-  }, [cart]);
+  }, [cart, isViewingCashierInv]);
 
-  // Productos + stock (restando lo ya en carrito y lo reservado en otras pestañas)
-  const productsWithStock = useMemo(() => {
-    if (!allProducts?.length) return [];
-    return allProducts.map(p => {
+  // Productos + stock (restando lo ya en carrito y lo reservado en otras pestañas solo en el inventario de venta)
+  const stockByDocId = useMemo(() => {
+    const m = Object.create(null);
+    if (!allProducts?.length) return m;
+    for (const p of allProducts) {
       const key = p.docId || p.id;
       const invStock = Number(inventoryProductMap?.[key]?.quantity) || 0;
       const inCart = Number(cartQtyMap[key]) || 0;
-      const reservedInOthers = Number(reservedMap[key]) || 0;
-      const remaining = Math.max(0, invStock - inCart - reservedInOthers);
+      const reservedInOthers = isViewingCashierInv ? (Number(reservedMap[key]) || 0) : 0;
+      m[key] = {
+        stock: Math.max(0, invStock - inCart - reservedInOthers),
+        originalStock: invStock,
+      };
+    }
+    return m;
+  }, [allProducts, inventoryProductMap, cartQtyMap, reservedMap, isViewingCashierInv]);
+
+  const productsWithStock = useMemo(() => {
+    if (!allProducts?.length) return [];
+    return allProducts.map((p) => {
+      const key = p.docId || p.id;
+      const s = stockByDocId[key] || { stock: 0, originalStock: 0 };
       return {
         ...p,
-        stock: remaining,          // stock restante disponible para añadir
-        originalStock: invStock    // stock original del inventario (constante para validaciones en Cashier)
+        stock: s.stock,
+        originalStock: s.originalStock,
       };
     });
-  }, [allProducts, inventoryProductMap, cartQtyMap, reservedMap]);
+  }, [allProducts, stockByDocId]);
 
   const handleClear = () => {
     setRawSearch('');
-  }
+    setSearch('');
+    setScrollTop(0);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  };
 
   const handleToggleRestock = useCallback(async (product) => {
     const productDocId = product?.docId || (product?.id != null ? String(product.id) : null);
@@ -181,51 +223,70 @@ function ProductSearchModal({
     }
   }, [isOnline, togglingRestockId, user]);
 
-  // Filtro: usa smartSearch preprocesado para coincidencias tolerantes
+  // Construir índice fuzzy SOLO cuando la búsqueda inteligente está activada y SOLO desde allProducts
+  // (evita reconstruir 2.500 productos en cada cambio de carrito o venta en otra caja)
   const searcher = useMemo(() => {
-    // keys: include common searchable fields + variant metadata for instant flat search
-    return createSearcher(productsWithStock || [], { keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'], nameKey: 'name', maxResults: 800, minScore: 8 });
-  }, [productsWithStock]);
+    if (!localUseSmartSearch) return null;
+    return createSearcher(allProducts || [], {
+      keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'],
+      nameKey: 'name',
+      maxResults: 800,
+      minScore: 8,
+    });
+  }, [allProducts, localUseSmartSearch]);
 
   const filtered = useMemo(() => {
     if (!search.trim()) return productsWithStock;
     const q = search.toLowerCase();
-    if (!localUseSmartSearch) {
-      // simple includes-based search (older behaviour)
-      return productsWithStock.filter(p => (p.name || '').toLowerCase().includes(q) || String(p.id).includes(q) || (p.docId && String(p.docId).includes(q)));
+    if (!localUseSmartSearch || !searcher) {
+      return productsWithStock.filter(
+        (p) =>
+          (p.name || '').toLowerCase().includes(q) ||
+          (p.variantLabel || '').toLowerCase().includes(q) ||
+          (p.groupName || '').toLowerCase().includes(q) ||
+          String(p.id).includes(q) ||
+          (p.docId && String(p.docId).includes(q))
+      );
     }
     try {
       const results = searcher.search(search, { maxResults: 800, minScore: 6 });
-      return results.map(r => r.item);
+      return results.map((r) => {
+        const p = r.item;
+        const key = p.docId || p.id;
+        const s = stockByDocId[key] || { stock: 0, originalStock: 0 };
+        return { ...p, stock: s.stock, originalStock: s.originalStock };
+      });
     } catch (e) {
-      // fallback to simple search if something goes wrong
-      return productsWithStock.filter(p => (p.name || '').toLowerCase().includes(q) || String(p.id).includes(q));
+      return productsWithStock.filter((p) => (p.name || '').toLowerCase().includes(q) || String(p.id).includes(q));
     }
-  }, [search, productsWithStock, searcher, localUseSmartSearch]);
+  }, [search, productsWithStock, searcher, localUseSmartSearch, stockByDocId]);
 
   // Ajuste focus si cambia longitud
   useEffect(() => {
     if (focusIndex >= filtered.length) setFocusIndex(filtered.length - 1);
   }, [filtered, focusIndex]);
 
-  // Medición viewport y rowHeight (lee la variable CSS efectiva)
+  // Medición viewport estable observando el contenedor fijo (listWrapperRef)
+  // en lugar de la lista interna cuyo alto varía al escribir (evita bucles de parpadeo)
   useLayoutEffect(() => {
     if (!isOpen) return;
-    const el = listRef.current;
-    if (!el) return;
+    const wrapperEl = listWrapperRef.current || listRef.current;
+    if (!wrapperEl) return;
 
     const compute = () => {
-      setViewportHeight(el.clientHeight);
-      // Lee CSS var (--lps-row-height) si existe; fallback a 74
-      const styles = window.getComputedStyle(document.documentElement);
+      const nextH = wrapperEl.clientHeight || 420;
+      setViewportHeight((prev) => (Math.abs(prev - nextH) >= 4 ? nextH : prev));
+      const styles = window.getComputedStyle(listRef.current || wrapperEl);
       const cssVar = styles.getPropertyValue('--lps-row-height').trim();
       const parsed = parseInt(cssVar, 10);
-      if (parsed > 20 && parsed < 300) setRowHeight(parsed);
+      if (parsed > 20 && parsed < 300) {
+        setRowHeight((prev) => (prev !== parsed ? parsed : prev));
+      }
     };
     compute();
 
     const ro = new ResizeObserver(compute);
-    ro.observe(el);
+    ro.observe(wrapperEl);
     window.addEventListener('orientationchange', compute);
     window.addEventListener('resize', compute);
 
@@ -346,6 +407,14 @@ function ProductSearchModal({
 
   const quickAddOne = useCallback((product) => {
     if (confirmingRef.current) return;
+    if (isViewingWarehouse) {
+      showModalNotice(
+        `No se puede vender desde "${activeInventory?.name || 'Almacén'}" (es un Almacén). Elige un punto de venta o cambia su tipo en Configuración.`,
+        'error',
+        4200
+      );
+      return;
+    }
     if (!product || product.stock <= 0) {
       showModalNotice('No se puede añadir: sin stock disponible.', 'error', 1800);
       return;
@@ -359,7 +428,7 @@ function ProductSearchModal({
       return;
     }
     finalizeAddProduct(product, 1);
-  }, [photoPromptEnabled, showModalNotice, finalizeAddProduct]);
+  }, [isViewingWarehouse, activeInventory?.name, photoPromptEnabled, showModalNotice, finalizeAddProduct]);
 
   // ==== CONFIRM ====
   const confirmAddQuantity = useCallback(() => {
@@ -410,13 +479,21 @@ function ProductSearchModal({
 
   // === Funciones faltantes (añadidas) ===
   const openQtyDialog = useCallback((p) => {
+    if (isViewingWarehouse) {
+      showModalNotice(
+        `No se puede vender desde "${activeInventory?.name || 'Almacén'}" (es un Almacén). Elige un punto de venta o cambia su tipo en Configuración.`,
+        'error',
+        4200
+      );
+      return;
+    }
     if (p.stock <= 0) {
       showModalNotice('No se puede añadir: sin stock disponible.', 'error');
       return;
     }
     setQtyDialog({ product: p, quantity: 1, max: p.stock });
     setQtyInputValue(''); // vacío -> representa 1 por defecto
-  }, [showModalNotice]);
+  }, [isViewingWarehouse, activeInventory?.name, showModalNotice]);
 
   const closeQtyDialog = useCallback(() => {
     setQtyDialog(null);
@@ -456,15 +533,17 @@ function ProductSearchModal({
     });
   }, []);
 
-  // Enfocar y seleccionar el "1" inicial para que el primer dígito lo reemplace
+  // Enfocar SOLO al abrir el diálogo de cantidad para un producto (nunca en cada + / - o dígito,
+  // que hacía rebotar el teclado virtual en tablets y móviles)
+  const qtyDialogProductKey = qtyDialog?.product?.docId || qtyDialog?.product?.id || null;
   useEffect(() => {
-    if (qtyDialog) {
+    if (qtyDialogProductKey) {
       const t = setTimeout(() => {
-        qtyInputRef.current?.focus(); // sin .select()
+        qtyInputRef.current?.focus();
       }, 40);
       return () => clearTimeout(t);
     }
-  }, [qtyDialog]);
+  }, [qtyDialogProductKey]);
 
   // Reemplazar attemptSelect para abrir diálogo
   const attemptSelect = useCallback((p) => {
@@ -589,38 +668,69 @@ function ProductSearchModal({
                   }
                 }}
               />
-              <span>Búsqueda inteligente</span>
+              <span className="lps-smart-label-full">Búsqueda inteligente</span>
+              <span className="lps-smart-label-short">Inteligente</span>
             </label>
             <button type="button" className="lps-close" aria-label="Cerrar" onClick={onClose}>×</button>
           </div>
         </header>
 
         <div className="lps-filters">
-          <div className="lps-field">
+          <div className="lps-field lps-field-inv">
             <label htmlFor="inv" className="lps-label">Inventario</label>
-            <select
-              id="inv"
-              className="lps-select"
-              value={activeInventoryId || ''}
-              onChange={(e) => {
-                onInventoryChange(e.target.value);
-                setFocusIndex(-1);
-              }}
-            >
-              {inventories.map(inv => (
-                <option key={inv.id} value={inv.id}>{inv.name}</option>
-              ))}
-            </select>
+            <div className="lps-inv-row">
+              <select
+                id="inv"
+                className={`lps-select${isViewingWarehouse ? ' is-warehouse-view' : ''}`}
+                value={effectiveInventoryId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setViewInventoryId(nextId);
+                  setFocusIndex(-1);
+                  const targetInv = inventories.find((i) => i.id === nextId);
+                  // Solo cambiamos el inventario activo de Caja si es un Punto de venta;
+                  // si es Almacén, queda en modo consulta sin alterar el carrito.
+                  if (targetInv && !isWarehouseInventory(targetInv)) {
+                    onInventoryChange(nextId);
+                  }
+                }}
+              >
+                {inventories.map(inv => (
+                  <option key={inv.id} value={inv.id}>
+                    {inv.name}{isWarehouseInventory(inv) ? ' (Almacén · consulta)' : ''}
+                  </option>
+                ))}
+              </select>
+              <span className="lps-count-chip" aria-live="polite">
+                {filtered.length.toLocaleString('es-VE')} {filtered.length === 1 ? 'prod.' : 'prods.'}
+              </span>
+            </div>
           </div>
-          <div className="lps-field grow">
+          <div className="lps-field grow lps-field-search">
             <label htmlFor="search" className="lps-label">Buscar</label>
-            <div className="input-container">
+            <div className="input-container lps-search-box">
+              <svg
+                className="lps-search-icon"
+                xmlns="http://www.w3.org/2000/svg"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
               <input
                 id="search"
                 ref={inputRef}
                 className="lps-input"
                 type="search"
-                placeholder="Nombre o ID..."
+                placeholder="Buscar por nombre, tono o ID..."
                 value={rawSearch}
                 onChange={(e) => {
                   setRawSearch(e.target.value);
@@ -672,9 +782,32 @@ function ProductSearchModal({
           </div>
         </div>
 
-        <div className="lps-list-wrapper">
-          {!activeInventoryId && <p className="lps-hint">Selecciona un inventario.</p>}
-          {activeInventoryId && filtered.length === 0 && <p className="lps-hint">No se encontraron productos.</p>}
+        {isViewingWarehouse && (
+          <div className="lps-warehouse-banner" role="alert">
+            <div className="lps-warehouse-banner-text">
+              <strong>Solo consulta · Almacén ({activeInventory?.name || 'Almacén'})</strong>
+              <span>No se pueden hacer ventas desde un almacén. Cambia a un punto de venta o edita su tipo en Configuración.</span>
+            </div>
+            {fallbackPosInventory && (
+              <button
+                type="button"
+                className="lps-warehouse-back-btn"
+                onClick={() => {
+                  setViewInventoryId(fallbackPosInventory.id);
+                  if (activeInventoryId !== fallbackPosInventory.id) {
+                    onInventoryChange(fallbackPosInventory.id);
+                  }
+                }}
+              >
+                Ir a {fallbackPosInventory.name}
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="lps-list-wrapper" ref={listWrapperRef}>
+          {!effectiveInventoryId && <p className="lps-hint">Selecciona un inventario.</p>}
+          {effectiveInventoryId && filtered.length === 0 && <p className="lps-hint">No se encontraron productos.</p>}
 
           <div
             ref={listRef}
@@ -701,6 +834,7 @@ function ProductSearchModal({
                   adjusted={adjusted}
                   adjustedBsLabel={adjustedBsLabel}
                   canQuickEditStock={canQuickEditStock}
+                  readOnlyWarehouse={isViewingWarehouse}
                   togglingRestock={togglingRestockId === (product.docId || String(product.id))}
                   onSelect={() => attemptSelect(product)}
                   onQuickAdd={() => quickAddOne(product)}
@@ -718,6 +852,7 @@ function ProductSearchModal({
         </div>
 
         <footer className="lps-footer">
+          <span className="lps-footer-hint">Toca un producto para elegir cantidad</span>
           <button className="lps-btn" type="button" onClick={onClose}>Cerrar</button>
         </footer>
       </div>
@@ -742,14 +877,16 @@ function ProductSearchModal({
         onClose={() => setQuickStockProduct(null)}
         product={quickStockProduct}
         inventories={inventories}
-        initialInventoryId={activeInventoryId}
+        initialInventoryId={effectiveInventoryId}
         db={db}
         user={user}
         isOnline={isOnline}
         onSuccess={(res) => {
           if (res?.changed) {
             setModalNotice({
-              message: `Stock corregido en ${res.inventoryName}: ${res.before} → ${res.after}`,
+              message: res.isQuickRestock
+                ? `Reposición rápida: ${res.sourceInventoryName} (${res.sourceBefore} → ${res.sourceAfter}) → ${res.inventoryName} (${res.before} → ${res.after})`
+                : `Stock corregido en ${res.inventoryName}: ${res.before} → ${res.after}`,
               type: 'success',
             });
           }
@@ -766,6 +903,7 @@ const ProductRow = React.memo(function ProductRow({
   focused,
   adjustedBsLabel,
   canQuickEditStock,
+  readOnlyWarehouse,
   togglingRestock,
   onSelect,
   onQuickAdd,
@@ -774,6 +912,7 @@ const ProductRow = React.memo(function ProductRow({
   index
 }) {
   const out = product.stock === 0;
+  const lowStock = product.stock > 0 && product.stock <= 3;
   const isRestock = product.needsRestock === true;
   const handleKey = (e) => {
     if ((e.key === 'Enter' || e.key === ' ')) {
@@ -785,8 +924,10 @@ const ProductRow = React.memo(function ProductRow({
     <div
       data-row-index={index}
       className={
-        'lps-row' +
+        'lps-row lps-cashier-row' +
+        (canQuickEditStock ? ' has-qstock' : '') +
         (out ? ' out' : '') +
+        (lowStock ? ' low-stock' : '') +
         (focused ? ' focused' : '')
       }
       role="option"
@@ -824,16 +965,13 @@ const ProductRow = React.memo(function ProductRow({
           <span className="lps-thumb-ph" aria-hidden="true">?</span>
         )}
       </div>
-      <div className="lps-main">
-        <div className="lps-line1">
-          <span className="lps-name">{product.name}</span>
-          <span className="lps-price">
-            ${adjusted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+      <div className="lps-info">
+        <span className="lps-name">{product.name}</span>
+        <div className="lps-meta">
+          <span className="lps-stock">
+            {out ? 'Sin stock' : `Stock: ${product.stock}`}
           </span>
-        </div>
-        <div className="lps-line2">
-          <span className="lps-id">ID: {product.id}</span>
-          <span className="lps-stock">Stock: {product.stock}</span>
+          <span className="lps-id">ID {product.id}</span>
           {product.groupId && product.variantLabel && (
             <span className="lps-variant-pill" title={product.groupName || ''}>
               {product.variantColorHex && (
@@ -847,10 +985,15 @@ const ProductRow = React.memo(function ProductRow({
             </span>
           )}
           {isRestock && <span className="lps-restock-pill">Por traer</span>}
-          <span className="lps-price-bs" aria-hidden="true" style={{ marginLeft: '0.6rem', color: 'var(--c-text-dim)', fontSize: '0.86rem' }}>
-            {adjustedBsLabel}
-          </span>
         </div>
+      </div>
+      <div className="lps-price-col">
+        <span className="lps-price">
+          ${adjusted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+        </span>
+        <span className="lps-price-bs" aria-hidden="true">
+          {adjustedBsLabel}
+        </span>
       </div>
       <div className="lps-quick-col">
         <button
@@ -864,22 +1007,28 @@ const ProductRow = React.memo(function ProductRow({
             onToggleRestock();
           }}
         >
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill={isRestock ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill={isRestock ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
           </svg>
         </button>
         <button
           type="button"
           className="lps-quick-add-btn"
-          disabled={out}
-          title={out ? 'Sin stock' : `Añadir 1 unidad de ${product.name}`}
+          disabled={out || readOnlyWarehouse}
+          title={
+            readOnlyWarehouse
+              ? 'Almacén: solo consulta'
+              : out
+                ? 'Sin stock'
+                : `Añadir 1 unidad de ${product.name}`
+          }
           aria-label={`Añadir 1 unidad de ${product.name}`}
           onClick={(e) => {
             e.stopPropagation();
             onQuickAdd();
           }}
         >
-          +1
+          {readOnlyWarehouse ? 'Almacén' : '+1'}
         </button>
       </div>
     </div>

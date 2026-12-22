@@ -1,15 +1,21 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import './Transfers.css';
 import AddProductButton from '../AddProductButton/AddProductButton.js';
 import QtyButton from '../UI/QtyButton';
 import ProductSearchModalTransfers from './ProductSearchModalTransfers/ProductSearchModalTransfers.js';
 import ImageViewerModal from '../ImageViewerModal/ImageViewerModal';
 import { useData } from '../../context/DataProvider.jsx';
-import { writeBatch, doc, setDoc, increment, serverTimestamp, runTransaction } from 'firebase/firestore';
+import { doc, serverTimestamp, runTransaction } from 'firebase/firestore';
 import { db } from '../../firebase.js';
+import {
+  buildTransferFingerprint,
+  getDefaultPosInventory,
+  getDefaultWarehouseInventory,
+  getInventoryRoleLabel,
+} from '../../utils/inventoryActions.js';
 
 function Transfers({ user }) {
-  const { products, productsMap, inventories, settings, isOnline } = useData();
+  const { products, productsMap, inventories, settings, isOnline, reportConnectionIssue } = useData();
   useEffect(() => {
     document.body.classList.add('app-theme-active');
     document.documentElement.classList.add('app-theme-active');
@@ -28,7 +34,8 @@ function Transfers({ user }) {
   const fromRef = useRef(null);
   const toRef = useRef(null);
 
-  // --- local cache & interaction guards (pattern similar to Buys) ---
+  // --- local cache & interaction guards ---
+  const isMountedRef = useRef(true);
   const userInteractedRef = useRef(false);
   const quickLoadedRef = useRef(false);
   const loadedFromCacheRef = useRef(false);
@@ -39,12 +46,35 @@ function Transfers({ user }) {
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerSrc, setViewerSrc] = useState(null);
 
-  const makeCacheKeys = () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const makeCacheKeys = useCallback(() => {
     const keys = [];
     if (user?.uid) keys.push(`transfers:state:${user.uid}`);
     keys.push('transfers:state:anon');
     return keys;
-  };
+  }, [user?.uid]);
+
+  const persistTransfersStateSync = useCallback((nextItems, nextFromId, nextToId) => {
+    try {
+      const payload = {
+        items: Array.isArray(nextItems) ? nextItems : [],
+        fromInventoryId: nextFromId || '',
+        toInventoryId: nextToId || '',
+        savedAt: Date.now(),
+      };
+      const serialized = JSON.stringify(payload);
+      if (user?.uid) localStorage.setItem(`transfers:state:${user.uid}`, serialized);
+      localStorage.setItem('transfers:state:anon', serialized);
+    } catch (e) {
+      console.warn('Could not persist transfers cache:', e);
+    }
+  }, [user?.uid]);
 
   // Quick load on mount to restore UI state fast (doesn't depend on inventories)
   useEffect(() => {
@@ -52,42 +82,46 @@ function Transfers({ user }) {
     try {
       const keys = makeCacheKeys();
       let raw = null;
-      let usedKey = null;
       for (const k of keys) {
         const r = localStorage.getItem(k);
-        if (r) { raw = r; usedKey = k; break; }
+        if (r) { raw = r; break; }
       }
       if (!raw) { quickLoadedRef.current = true; return; }
       const parsed = JSON.parse(raw);
       if (!parsed) { quickLoadedRef.current = true; return; }
-      if (Array.isArray(parsed.items)) setItems(parsed.items.map(it => ({ ...it, quantity: Number(it.quantity) || 0 })));
+      if (Array.isArray(parsed.items)) {
+        setItems(parsed.items.map(it => ({ ...it, quantity: Number(it.quantity) || 0 })).filter(it => it.quantity > 0));
+      }
       if (parsed.fromInventoryId) setFromInventoryId(parsed.fromInventoryId);
       if (parsed.toInventoryId) setToInventoryId(parsed.toInventoryId);
     } catch (e) {
       console.warn('Error quick-loading transfers cache:', e);
     } finally { quickLoadedRef.current = true; }
-  }, []);
+  }, [makeCacheKeys]);
 
-  // Ensure defaults when inventories load (handles F5/load ordering)
+  // Ensure sensible defaults when inventories load (prefers Almacén -> Punto de venta)
   useEffect(() => {
     if (!inventories || !inventories.length) return;
-    setFromInventoryId(prev => prev || inventories[0]?.id || '');
-    setToInventoryId(prev => prev || (inventories[1]?.id || inventories[0]?.id || ''));
+    const defaultPos = getDefaultPosInventory(inventories);
+    const defaultWh = getDefaultWarehouseInventory(inventories, defaultPos?.id || null);
+    const fallbackFrom = defaultWh?.id || inventories[0]?.id || '';
+    const fallbackTo =
+      (defaultPos && defaultPos.id !== fallbackFrom ? defaultPos.id : null) ||
+      inventories.find(i => i.id !== fallbackFrom)?.id ||
+      fallbackFrom;
 
-    // final reconciliation: ensure cached items and selected inventories are valid against loaded inventories
     if (!loadedFromCacheRef.current) {
-      try {
-        // if cached from/to are invalid, fallback to sensible defaults
-        setFromInventoryId(prev => inventories.some(i => i.id === prev) ? prev : (inventories[0]?.id || ''));
-        setToInventoryId(prev => inventories.some(i => i.id === prev) ? prev : (inventories[1]?.id || inventories[0]?.id || ''));
-        // optionally we could reconcile item quantities against stock here
-      } catch (e) {
-        // ignore
-      } finally {
-        loadedFromCacheRef.current = true;
-      }
+      setFromInventoryId(prev => (prev && inventories.some(i => i.id === prev) ? prev : fallbackFrom));
+      setToInventoryId(prev => {
+        const validPrev = prev && inventories.some(i => i.id === prev) ? prev : null;
+        if (validPrev && validPrev !== (inventories.some(i => i.id === fromInventoryId) ? fromInventoryId : fallbackFrom)) {
+          return validPrev;
+        }
+        return fallbackTo;
+      });
+      loadedFromCacheRef.current = true;
     }
-  }, [inventories]);
+  }, [inventories, fromInventoryId]);
 
   const availableOriginQtyFor = (item) => {
     if (item?.originStock !== undefined && item?.originStock !== null) {
@@ -161,64 +195,56 @@ function Transfers({ user }) {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const removeItem = (docId) => setItems(prev => prev.filter(p => p.docId !== docId));
-  const incrementQty = (docId) => setItems(prev => prev.map(p => {
-    if (p.docId !== docId) return p;
-    const originQty = availableOriginQtyFor(p);
-    const cur = Number(p.quantity) || 0;
-    const next = Math.min(cur + 1, originQty);
-    if (next === cur) return p;
+  const removeItem = (docId) => {
+    if (isTransferring) return;
     userInteractedRef.current = true;
-    return { ...p, quantity: next };
-  }));
+    setItems(prev => {
+      const next = prev.filter(p => p.docId !== docId);
+      persistTransfersStateSync(next, fromInventoryId, toInventoryId);
+      return next;
+    });
+  };
 
-  // allow decrement down to 0 so items can reflect 0 stock
-  const decrement = (docId) => setItems(prev => prev.map(p => p.docId === docId ? { ...p, quantity: Math.max(0, (Number(p.quantity) || 0) - 1) } : p));
+  const clearAllItems = () => {
+    if (isTransferring) return;
+    userInteractedRef.current = true;
+    persistTransfersStateSync([], fromInventoryId, toInventoryId);
+    setItems([]);
+  };
 
-  // mark interactions on quantity changes & removals
+  const incrementQty = (docId) => {
+    if (isTransferring) return;
+    setItems(prev => prev.map(p => {
+      if (p.docId !== docId) return p;
+      const originQty = availableOriginQtyFor(p);
+      const cur = Number(p.quantity) || 0;
+      const next = Math.min(cur + 1, originQty);
+      if (next === cur) return p;
+      userInteractedRef.current = true;
+      return { ...p, quantity: next };
+    }));
+  };
+
+  const decrement = (docId) => {
+    if (isTransferring) return;
+    userInteractedRef.current = true;
+    setItems(prev => prev.map(p => p.docId === docId ? { ...p, quantity: Math.max(1, (Number(p.quantity) || 1) - 1) } : p));
+  };
+
+  // Persist transfers state conservatively (never clobber on initial mount before cache load)
+  const persistReadyRef = useRef(false);
   useEffect(() => {
-    // whenever items change due to user actions, consider it an interaction
-    // note: this is a light heuristic — addItem/increment/decrement/removeItem already set the ref when applicable
-  }, [items]);
-
-  // Persist transfers state conservatively (avoid clobbering existing non-empty cache)
-  useEffect(() => {
-    try {
-      if (!quickLoadedRef.current && !userInteractedRef.current) return;
-      const payload = { items, fromInventoryId, toInventoryId, savedAt: Date.now() };
-      const s = JSON.stringify(payload);
-      const keys = makeCacheKeys();
-
-      // Avoid overwriting a non-empty stored payload with an empty local state
-      const currentCount = Array.isArray(items) ? items.reduce((s, it) => s + (Number(it.quantity) || 0), 0) : 0;
-      if (currentCount === 0 && !userInteractedRef.current) {
-        try {
-          for (const k of keys) {
-            const rawStored = localStorage.getItem(k);
-            if (!rawStored) continue;
-            try {
-              const parsedStored = JSON.parse(rawStored);
-              const storedCount = Array.isArray(parsedStored.items) ? parsedStored.items.reduce((s, it) => s + (Number(it.quantity) || 0), 0) : 0;
-              if (storedCount > 0) return; // skip saving
-            } catch (e) { /* ignore parse errors */ }
-          }
-        } catch (e) { /* ignore */ }
-      }
-
-      if (user?.uid) localStorage.setItem(`transfers:state:${user.uid}`, s);
-      localStorage.setItem('transfers:state:anon', s);
-    } catch (e) {
-      console.warn('Could not persist transfers cache:', e);
+    if (!persistReadyRef.current) {
+      persistReadyRef.current = true;
+      return;
     }
-  }, [items, fromInventoryId, toInventoryId, user?.uid]);
-
-  const totals = useMemo(() => {
-    return items.reduce((acc, it) => {
-      const cost = Number(it.cost || it.baseCost || 0);
-      acc.bs += Math.round(cost * (Number(settings?.dolarParalelo || 1) || 1));
-      return acc;
-    }, { bs: 0 });
-  }, [items, settings]);
+    if (!quickLoadedRef.current) return;
+    const currentCount = Array.isArray(items) ? items.reduce((s, it) => s + (Number(it.quantity) || 0), 0) : 0;
+    if (currentCount === 0 && !userInteractedRef.current) {
+      return;
+    }
+    persistTransfersStateSync(items, fromInventoryId, toInventoryId);
+  }, [items, fromInventoryId, toInventoryId, persistTransfersStateSync]);
 
   // Destination inventory product map for showing resulting totals
   const destInventory = inventories.find(i => i.id === toInventoryId) || null;
@@ -228,12 +254,11 @@ function Transfers({ user }) {
   const originInventory = inventories.find(i => i.id === fromInventoryId) || null;
   const originInventoryProductMap = originInventory?.products || {};
 
-  // Reconcile existing item quantities when the origin inventory changes.
-  // This ensures quantities never exceed the available stock in the selected
-  // origin without requiring manual edit. Note: we only reconcile when the
-  // user explicitly changes the origin inventory, not when inventories are
-  // updated online (to avoid disrupting the user's cart during concurrent edits).
+  // Reconcile existing item quantities ONLY when the user switches the origin inventory.
+  const prevFromRef = useRef(fromInventoryId);
   useEffect(() => {
+    if (prevFromRef.current === fromInventoryId) return;
+    prevFromRef.current = fromInventoryId;
     if (!inventories || !inventories.length) return;
     const originMap = (inventories.find(i => i.id === fromInventoryId)?.products) || {};
     setItems(prev => {
@@ -248,12 +273,15 @@ function Transfers({ user }) {
         return it;
       });
       if (changed) {
-        // small timeout so state update happens before the toast (better UX)
-        setTimeout(() => setTransferNotice({ message: 'Se ajustaron las cantidades según el stock del inventario de origen.', type: 'info' }), 30);
+        setTimeout(() => {
+          if (isMountedRef.current) {
+            setTransferNotice({ message: 'Se ajustaron las cantidades según el stock del inventario de origen.', type: 'info' });
+          }
+        }, 30);
       }
       return next;
     });
-  }, [fromInventoryId]);
+  }, [fromInventoryId, inventories]);
 
   const handleConfirm = () => {
     // guard: nothing to confirm
@@ -302,6 +330,7 @@ function Transfers({ user }) {
     }
 
     transferringRef.current = true;
+    userInteractedRef.current = true;
     setIsTransferring(true);
     try {
       const originRef = doc(db, 'inventories', fromInventoryId);
@@ -310,56 +339,27 @@ function Transfers({ user }) {
       // Consolidate quantities by product key (docId || id) to avoid duplicate field writes
       const sums = {};
       for (const it of items) {
-        const key = it?.docId || it?.id;
+        const key = String(it?.docId || it?.id || '');
         if (!key) continue;
-        const qty = Number(it.quantity) || 0;
-        if (qty === 0) continue;
+        const qty = Math.trunc(Number(it.quantity) || 0);
+        if (qty <= 0) continue;
         sums[key] = (sums[key] || 0) + qty;
       }
 
-      const originFields = {};
-      const destFields = {};
-      for (const [key, qty] of Object.entries(sums)) {
-        if (!key) continue;
-        const q = Number(qty) || 0;
-        if (q === 0) continue;
-        try {
-          const incNeg = increment(-q);
-          const incPos = increment(q);
-          originFields[`products.${key}.quantity`] = incNeg;
-          destFields[`products.${key}.quantity`] = incPos;
-        } catch (e) {
-          console.error('[Transfers] error building increment for', key, q, e);
-        }
-      }
-
-      // If no effective updates, bail out
-      if (Object.keys(originFields).length === 0 && Object.keys(destFields).length === 0) {
-        setTransferNotice({ message: 'No hay cambios a aplicar.', type: 'info' });
+      const productKeys = Object.keys(sums);
+      if (productKeys.length === 0) {
+        if (isMountedRef.current) setTransferNotice({ message: 'No hay cambios a aplicar.', type: 'info' });
         return;
       }
-
-      const clean = (fields) => {
-        const out = {};
-        for (const [k,v] of Object.entries(fields)) {
-          if (v === undefined) continue;
-          out[k] = v;
-        }
-        return out;
-      };
-
-      const safeOrigin = clean(originFields);
-      const safeDest = clean(destFields);
 
       // Collect product price/cost updates and inventory quantity overrides
       const productUpdates = {};
       const inventoryQtyOverrides = { origin: {}, dest: {} };
-      
+
       for (const it of items) {
-        const key = it?.docId || it?.id;
+        const key = String(it?.docId || it?.id || '');
         if (!key) continue;
-        
-        // Product price/cost updates + auto-clear "Por traer" when transferred
+
         const prodUpdate = {};
         if (it.price !== undefined && it.price !== null) prodUpdate.price = it.price;
         if (it.cost !== undefined && it.cost !== null) prodUpdate.cost = it.cost;
@@ -371,86 +371,140 @@ function Transfers({ user }) {
         if (Object.keys(prodUpdate).length > 0) {
           productUpdates[key] = prodUpdate;
         }
-        
-        // Inventory quantity overrides (manual adjustments)
+
         if (it.originStock !== undefined && it.originStock !== null) {
-          inventoryQtyOverrides.origin[key] = it.originStock;
+          inventoryQtyOverrides.origin[key] = Math.max(0, Math.trunc(Number(it.originStock) || 0));
         }
         if (it.destStock !== undefined && it.destStock !== null) {
-          inventoryQtyOverrides.dest[key] = it.destStock;
+          inventoryQtyOverrides.dest[key] = Math.max(0, Math.trunc(Number(it.destStock) || 0));
         }
       }
 
-      // prepare history items snapshot before we clear UI state
-      const originMap = (inventories.find(i => i.id === fromInventoryId)?.products) || {};
-      const destMap = (inventories.find(i => i.id === toInventoryId)?.products) || {};
-      const historyItems = Object.entries(sums).map(([key, qty]) => {
-        const found = items.find(it => ((it.docId || it.id) == key));
-        const name = found?.name || key;
-        const originBefore = (found?.originStock !== undefined && found?.originStock !== null)
-          ? Number(found.originStock)
-          : Number(originMap?.[key]?.quantity) || 0;
-        const destBefore = (found?.destStock !== undefined && found?.destStock !== null)
-          ? Number(found.destStock)
-          : Number(destMap?.[key]?.quantity) || 0;
-        return {
-          productDocId: key,
-          productId: found?.id ?? null,
-          name,
-          quantity: qty,
-          originBefore,
-          originAfter: Math.max(0, originBefore - qty),
-          destBefore,
-          destAfter: destBefore + qty
-        };
-      });
-
-      const itemCount = historyItems.reduce((s,i) => s + (Number(i.quantity) || 0), 0);
       const transferTotals = { bs: 0, usdAdjusted: 0, usdInt: 0, bsDecimals: 0 };
       const fromName = inventories.find(i => i.id === fromInventoryId)?.name || '';
       const toName = inventories.find(i => i.id === toInventoryId)?.name || '';
 
-      // Prepare a stable transfer id for idempotency via localStorage
-      const transferId = `transfer_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
+      // Stable transfer id ONLY when retrying the exact same payload within 10 minutes
+      const fingerprint = buildTransferFingerprint({ fromInventoryId, toInventoryId, sums });
       const pendingKey = user?.uid ? `transfers:pending:${user.uid}` : 'transfers:pending:anon';
       let stored = null;
       try { stored = JSON.parse(localStorage.getItem(pendingKey) || 'null'); } catch (e) { stored = null; }
-      const stableTransferId = stored?.transferId || transferId;
-      try { localStorage.setItem(pendingKey, JSON.stringify({ transferId: stableTransferId, createdAt: Date.now() })); } catch (e) {}
+      const isMatchingRecentPending =
+        stored?.transferId &&
+        stored?.fingerprint === fingerprint &&
+        Date.now() - Number(stored.createdAt || 0) < 10 * 60 * 1000;
+      const stableTransferId = isMatchingRecentPending
+        ? stored.transferId
+        : `transfer_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        localStorage.setItem(
+          pendingKey,
+          JSON.stringify({ transferId: stableTransferId, fingerprint, createdAt: Date.now() })
+        );
+      } catch (e) { /* ignore */ }
 
-      // run transaction that is idempotent: skip if history doc exists
-      await runTransaction(db, async (tx) => {
+      const otherInventoriesStockByKey = {};
+      for (const key of productKeys) {
+        otherInventoriesStockByKey[key] = (inventories || []).reduce((acc, inv) => {
+          if (!inv || inv.id === fromInventoryId || inv.id === toInventoryId) return acc;
+          return acc + Math.max(0, Number(inv.products?.[key]?.quantity) || 0);
+        }, 0);
+      }
+
+      // Atomic transaction with 12s timeout guard so Wi-Fi drops mid-submit never hang UI
+      let txTimer = null;
+      const txPromise = runTransaction(db, async (tx) => {
         const transferRef = doc(db, 'history', 'main', 'transfers', stableTransferId);
-        const existing = await tx.get(transferRef);
+        const [existing, originSnap, destSnap] = await Promise.all([
+          tx.get(transferRef),
+          tx.get(originRef),
+          tx.get(destRef),
+        ]);
         if (existing.exists()) {
           return; // already applied
         }
 
-        // Merge manual stock overrides and transfer deltas into ONE atomic update per inventory doc
-        // (avoids calling tx.update twice on the same field in a single transaction)
-        const finalOriginUpdate = { ...safeOrigin };
-        for (const [key, initialQty] of Object.entries(inventoryQtyOverrides.origin)) {
-          const transferDelta = Number(sums[key]) || 0;
-          finalOriginUpdate[`products.${key}.quantity`] = Math.max(0, Number(initialQty) - transferDelta);
+        const liveOriginProducts = originSnap.exists() ? (originSnap.data()?.products || {}) : {};
+        const liveDestProducts = destSnap.exists() ? (destSnap.data()?.products || {}) : {};
+
+        // Read product docs we need to update (for price/cost/needsRestock/outOfStockSince)
+        const prodSnaps = {};
+        await Promise.all(
+          productKeys.map(async (key) => {
+            const pRef = doc(db, 'products', key);
+            prodSnaps[key] = await tx.get(pRef);
+          })
+        );
+
+        const finalOriginUpdate = {};
+        const finalDestUpdate = {};
+        const historyItems = [];
+
+        for (const key of productKeys) {
+          const requestedQty = Number(sums[key]) || 0;
+          if (requestedQty <= 0) continue;
+
+          const found = items.find(it => String(it.docId || it.id) === key);
+          const name = found?.name || key;
+          const liveOrigin = Math.max(0, Math.trunc(Number(liveOriginProducts?.[key]?.quantity) || 0));
+          const liveDest = Math.max(0, Math.trunc(Number(liveDestProducts?.[key]?.quantity) || 0));
+
+          const originBefore =
+            inventoryQtyOverrides.origin[key] !== undefined ? inventoryQtyOverrides.origin[key] : liveOrigin;
+          const destBefore =
+            inventoryQtyOverrides.dest[key] !== undefined ? inventoryQtyOverrides.dest[key] : liveDest;
+
+          // Never let origin stock drop below 0 even if another register sold simultaneously
+          const effectiveTransferQty = Math.min(requestedQty, originBefore);
+          const originAfter = Math.max(0, originBefore - effectiveTransferQty);
+          const destAfter = destBefore + effectiveTransferQty;
+
+          if (effectiveTransferQty <= 0 && inventoryQtyOverrides.origin[key] === undefined && inventoryQtyOverrides.dest[key] === undefined) {
+            continue;
+          }
+
+          finalOriginUpdate[`products.${key}.quantity`] = originAfter;
+          finalDestUpdate[`products.${key}.quantity`] = destAfter;
+
+          historyItems.push({
+            productDocId: key,
+            productId: found?.id ?? null,
+            name,
+            quantity: effectiveTransferQty,
+            originBefore,
+            originAfter,
+            destBefore,
+            destAfter,
+          });
+
+          // Sync product updates + outOfStockSince accurately
+          const pSnap = prodSnaps[key];
+          if (pSnap && pSnap.exists()) {
+            const pData = pSnap.data() || {};
+            const pUpdates = { ...(productUpdates[key] || {}) };
+            const totalAfter = originAfter + destAfter + (Number(otherInventoriesStockByKey[key]) || 0);
+            if (totalAfter <= 0 && !pData.outOfStockSince) {
+              pUpdates.outOfStockSince = serverTimestamp();
+            } else if (totalAfter > 0 && pData.outOfStockSince) {
+              pUpdates.outOfStockSince = null;
+            }
+            if (Object.keys(pUpdates).length > 0) {
+              tx.update(doc(db, 'products', key), { ...pUpdates, updatedAt: serverTimestamp() });
+            }
+          }
         }
 
-        const finalDestUpdate = { ...safeDest };
-        for (const [key, initialQty] of Object.entries(inventoryQtyOverrides.dest)) {
-          const transferDelta = Number(sums[key]) || 0;
-          finalDestUpdate[`products.${key}.quantity`] = Math.max(0, Number(initialQty) + transferDelta);
+        if (historyItems.length === 0) {
+          throw new Error('No queda stock disponible en el inventario de origen para transferir.');
         }
+
+        const itemCount = historyItems.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
 
         if (Object.keys(finalOriginUpdate).length) {
           tx.update(originRef, { ...finalOriginUpdate, updatedAt: serverTimestamp() });
         }
         if (Object.keys(finalDestUpdate).length) {
           tx.update(destRef, { ...finalDestUpdate, updatedAt: serverTimestamp() });
-        }
-
-        // Apply product price/cost updates
-        for (const [key, updates] of Object.entries(productUpdates)) {
-          const prodRef = doc(db, 'products', key);
-          tx.update(prodRef, { ...updates, updatedAt: serverTimestamp() });
         }
 
         tx.set(transferRef, {
@@ -465,21 +519,52 @@ function Transfers({ user }) {
           items: historyItems,
           totals: transferTotals,
           ratesUsed: { bcv: Number(settings?.dolarBCV) || 0, paralelo: Number(settings?.dolarParalelo) || 0 },
-          summary: { itemCount, productLines: historyItems.length, totalUnits: itemCount }
+          summary: { itemCount, productLines: historyItems.length, totalUnits: itemCount },
         });
       });
 
-      // success: clear pending marker and update UI
+      const timeoutPromise = new Promise((_, reject) => {
+        txTimer = setTimeout(() => {
+          const timeoutErr = new Error('Tiempo de espera agotado al conectar con el servidor. Tu lista sigue guardada; reintenta al volver internet.');
+          timeoutErr.code = 'timeout';
+          reject(timeoutErr);
+        }, 12000);
+      });
+      try {
+        await Promise.race([txPromise, timeoutPromise]);
+      } finally {
+        if (txTimer) clearTimeout(txTimer);
+      }
+
+      // CRITICAL: Clear pending marker AND persisted draft SYNCHRONOUSLY right after commit
+      // so navigating away quickly NEVER resurrects already-transferred items!
       try { localStorage.removeItem(pendingKey); } catch (e) {}
-      setItems([]);
-      setIsModalOpen(false);
-      setTransferNotice({ message: 'Transferencia confirmada.', type: 'success' });
+      persistTransfersStateSync([], fromInventoryId, toInventoryId);
+      if (isMountedRef.current) {
+        setItems([]);
+        setIsModalOpen(false);
+        setTransferNotice({ message: 'Transferencia confirmada.', type: 'success' });
+      }
     } catch (err) {
       console.error('confirmTransfer error', err);
-      setTransferNotice({ message: 'No se pudo confirmar la transferencia.', type: 'error' });
+      const isConnErr =
+        err?.code === 'timeout' ||
+        err?.code === 'unavailable' ||
+        /network|offline|fetch|timeout/i.test(String(err?.message || ''));
+      if (isConnErr && typeof reportConnectionIssue === 'function') {
+        reportConnectionIssue();
+      }
+      if (isMountedRef.current) {
+        setTransferNotice({
+          message: err?.message || 'No se pudo confirmar la transferencia. Tu lista sigue guardada.',
+          type: 'error',
+        });
+      }
     } finally {
       transferringRef.current = false;
-      setIsTransferring(false);
+      if (isMountedRef.current) {
+        setIsTransferring(false);
+      }
     }
   };
 
@@ -514,12 +599,12 @@ function Transfers({ user }) {
                   <div className="pill-select"><button disabled>No hay inventarios</button></div>
                 ) : (
                   <div className="pill-select" ref={fromRef}>
-                    <button type="button" className={"active"} onClick={() => { setShowFromMenu(v => !v); setShowToMenu(false); }}>{inventories.find(i=>i.id===fromInventoryId)?.name || 'Seleccionar'}</button>
+                    <button type="button" className={"active"} disabled={isTransferring} onClick={() => { setShowFromMenu(v => !v); setShowToMenu(false); }}>{inventories.find(i=>i.id===fromInventoryId)?.name || 'Seleccionar'}</button>
                     {showFromMenu && (
                       <div className="pill-menu">
                         {inventories.map(inv => (
                           <button key={inv.id} type="button" className={inv.id === fromInventoryId ? 'menu-item active' : 'menu-item'} onClick={() => { handleFromInventoryChange(inv.id); setShowFromMenu(false); }}>
-                            {inv.name}
+                            {inv.name} · {getInventoryRoleLabel(inv)}
                           </button>
                         ))}
                       </div>
@@ -541,12 +626,12 @@ function Transfers({ user }) {
                   <div className="pill-select"><button disabled>No disponible</button></div>
                 ) : (
                   <div className="pill-select" ref={toRef}>
-                    <button type="button" className={"active"} onClick={() => { setShowToMenu(v => !v); setShowFromMenu(false); }}>{inventories.find(i=>i.id===toInventoryId)?.name || 'Seleccionar'}</button>
+                    <button type="button" className={"active"} disabled={isTransferring} onClick={() => { setShowToMenu(v => !v); setShowFromMenu(false); }}>{inventories.find(i=>i.id===toInventoryId)?.name || 'Seleccionar'}</button>
                     {showToMenu && (
                       <div className="pill-menu">
                         {inventories.map(inv => (
                           <button key={inv.id} type="button" className={inv.id === toInventoryId ? 'menu-item active' : 'menu-item'} onClick={() => { handleToInventoryChange(inv.id); setShowToMenu(false); }}>
-                            {inv.name}
+                            {inv.name} · {getInventoryRoleLabel(inv)}
                           </button>
                         ))}
                       </div>
@@ -644,8 +729,28 @@ function Transfers({ user }) {
               <div className="totals-block">
                 <div className="totals-line">Total items: <strong>{items.reduce((s,i)=>s+Number(i.quantity||0),0)}</strong></div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center' }}>
-                <button className="confirm-btn" onClick={handleConfirm} disabled={items.reduce((s,i)=>s+Number(i.quantity||0),0) === 0}>{items.reduce((s,i)=>s+Number(i.quantity||0),0) === 0 ? 'Nada que confirmar' : 'Confirmar Transferencia'}</button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                {items.length > 0 && (
+                  <button
+                    type="button"
+                    className="nmapm-btn"
+                    onClick={clearAllItems}
+                    disabled={isTransferring}
+                  >
+                    Vaciar
+                  </button>
+                )}
+                <button
+                  className="confirm-btn"
+                  onClick={handleConfirm}
+                  disabled={isTransferring || items.reduce((s,i)=>s+Number(i.quantity||0),0) === 0}
+                >
+                  {isTransferring
+                    ? 'Transfiriendo…'
+                    : items.reduce((s,i)=>s+Number(i.quantity||0),0) === 0
+                      ? 'Nada que confirmar'
+                      : 'Confirmar Transferencia'}
+                </button>
               </div>
             </div>
           </div>

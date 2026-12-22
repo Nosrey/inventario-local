@@ -42,6 +42,11 @@ import {
     getPendingReservedMap,
     isRetryableSyncError,
 } from '../../utils/salesQueue.js';
+import {
+    getDefaultPosInventory,
+    isPosInventory,
+    isWarehouseInventory,
+} from '../../utils/inventoryActions.js';
 import './Cashier.css';
 
 const PAYMENT_METHODS = [
@@ -498,9 +503,10 @@ function Cashier({ user }) {
                 return normalizeTab(found, i + 1);
             });
 
+            const defaultPos = getDefaultPosInventory(inventories);
             const invIdToUse = parsed.activeInventoryId && inventories.some((i) => i.id === parsed.activeInventoryId)
                 ? parsed.activeInventoryId
-                : (inventories[0]?.id || null);
+                : (defaultPos?.id || inventories[0]?.id || null);
 
             if (invIdToUse) setActiveInventoryId(invIdToUse);
             const tabIdToUse = parsed.activeTabId && typeof parsed.activeTabId === 'string' ? parsed.activeTabId : activeTabId;
@@ -521,19 +527,12 @@ function Cashier({ user }) {
     }, [inventories, makeCacheKeys, reconcileTabsWithStock, activeTabId, showNotification]);
 
     // Persist tabs safely — NEVER overwrite localStorage before initial load finishes
-    const persistReadyRef = useRef(false);
-    useEffect(() => {
-        if (!persistReadyRef.current) {
-            // Skip first render commit so empty initialTabs never clobbers stored cache
-            persistReadyRef.current = true;
-            return;
-        }
-        if (!quickLoadedRef.current) return;
+    const persistCashierStateSync = useCallback((nextTabs, invId = activeInventoryId, tabId = activeTabId) => {
         try {
             const payload = {
-                tabs,
-                activeInventoryId,
-                activeTabId,
+                tabs: nextTabs,
+                activeInventoryId: invId,
+                activeTabId: tabId,
                 savedAt: Date.now(),
             };
             const serialized = JSON.stringify(payload);
@@ -544,9 +543,20 @@ function Cashier({ user }) {
         } catch (err) {
             console.warn('No se pudo guardar caché de cashier:', err);
         }
-    }, [tabs, activeInventoryId, activeTabId, user?.uid]);
+    }, [activeInventoryId, activeTabId, user?.uid]);
 
-    // Inventory selection fallback
+    const persistReadyRef = useRef(false);
+    useEffect(() => {
+        if (!persistReadyRef.current) {
+            // Skip first render commit so empty initialTabs never clobbers stored cache
+            persistReadyRef.current = true;
+            return;
+        }
+        if (!quickLoadedRef.current) return;
+        persistCashierStateSync(tabs, activeInventoryId, activeTabId);
+    }, [tabs, activeInventoryId, activeTabId, persistCashierStateSync]);
+
+    // Inventory selection fallback (prefers a Punto de venta inventory)
     useEffect(() => {
         if (!inventories.length) return;
         if (userInteractedRef.current) return;
@@ -564,7 +574,8 @@ function Cashier({ user }) {
             candidate = activeInventoryId;
         }
         if (!candidate) {
-            candidate = inventories[0].id;
+            const defaultPos = getDefaultPosInventory(inventories);
+            candidate = defaultPos?.id || inventories[0].id;
         }
 
         if (lsKey && !localStorage.getItem(lsKey) && !userInteractedRef.current) {
@@ -574,6 +585,16 @@ function Cashier({ user }) {
             setActiveInventoryId(candidate);
         }
     }, [inventories, activeInventoryId, user]);
+
+    const activeInventory = useMemo(
+        () => inventories.find((inv) => inv.id === activeInventoryId) || null,
+        [inventories, activeInventoryId]
+    );
+    const isActiveWarehouse = isWarehouseInventory(activeInventory);
+    const primaryPosInventory = useMemo(() => {
+        const candidate = getDefaultPosInventory(inventories);
+        return candidate && isPosInventory(candidate) ? candidate : null;
+    }, [inventories]);
 
     // Global keyboard shortcuts: F2 -> search modal, Alt+1..9 -> switch tab
     useEffect(() => {
@@ -597,7 +618,9 @@ function Cashier({ user }) {
         userInteractedRef.current = true;
 
         const newInventory = inventories.find((inv) => inv.id === newInventoryId);
-        if (newInventory) {
+        // Si el usuario cambia a un Almacén por error o consulta, NO borramos los carritos
+        // para que al volver al Punto de venta no pierda las ventas en curso.
+        if (newInventory && !isWarehouseInventory(newInventory)) {
             const pendingMap = getPendingReservedMap(pendingSales, newInventoryId);
             setTabs((prevTabs) =>
                 prevTabs.map((tab) => {
@@ -619,9 +642,11 @@ function Cashier({ user }) {
 
         setActiveInventoryId(newInventoryId);
         const lsKey = user?.uid ? `activeInventory:${user.uid}` : null;
-        if (lsKey) localStorage.setItem(lsKey, newInventoryId);
+        if (lsKey && newInventory && !isWarehouseInventory(newInventory)) {
+            localStorage.setItem(lsKey, newInventoryId);
+        }
 
-        if (user?.uid) {
+        if (user?.uid && newInventory && !isWarehouseInventory(newInventory)) {
             try {
                 await setDoc(doc(db, 'users', user.uid), { activeInventory: newInventoryId }, { merge: true });
             } catch {
@@ -660,6 +685,14 @@ function Cashier({ user }) {
     const handleAddProductToCart = (product, quantity = 1) => {
         const key = product.docId || product.id;
         if (!key) return;
+        if (isActiveWarehouse) {
+            showNotification(
+                `No se puede vender desde "${activeInventory?.name || 'Almacén'}". Cambia a un punto de venta o edita su tipo en Configuración.`,
+                'error',
+                5000
+            );
+            return;
+        }
         const qtyToAdd = Math.max(1, Math.trunc(Number(quantity) || 1));
 
         let errorMsg = null;
@@ -987,6 +1020,14 @@ function Cashier({ user }) {
             showNotification('El inventario seleccionado ya no existe.', 'error');
             return;
         }
+        if (isWarehouseInventory(activeInv)) {
+            showNotification(
+                `No se pueden registrar ventas desde "${activeInv.name || 'Almacén'}" porque está configurado como Almacén. Selecciona un punto de venta o cambia su tipo en Configuración.`,
+                'error',
+                6000
+            );
+            return;
+        }
 
         // Local stock validation (including pending queue)
         for (const item of validCart) {
@@ -1158,6 +1199,8 @@ function Cashier({ user }) {
                     initialPaidBs: tabMultiSummary.paidBs,
                 });
 
+                const nextClearedDebtTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
+                persistCashierStateSync(nextClearedDebtTabs, activeInventoryId, saleTabId);
                 updateTabById(saleTabId, () => createEmptyTab(saleTabId));
                 reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
                 showNotification(
@@ -1265,6 +1308,8 @@ function Cashier({ user }) {
                     status: 'pending',
                     lastError: 'Guardada sin conexión.',
                 });
+                const nextClearedOfflineTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
+                persistCashierStateSync(nextClearedOfflineTabs, activeInventoryId, saleTabId);
                 updateTabById(saleTabId, () => createEmptyTab(saleTabId));
                 reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
                 showNotification(
@@ -1277,6 +1322,9 @@ function Cashier({ user }) {
 
             try {
                 await commitSaleToFirestore(db, saleRecord, { timeoutMs: 10000 });
+                // Persistir limpieza de pestaña de forma síncrona por si el usuario cambia de vista inmediatamente
+                const nextClearedTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
+                persistCashierStateSync(nextClearedTabs, activeInventoryId, saleTabId);
                 updateTabById(saleTabId, () => createEmptyTab(saleTabId));
                 reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
                 showNotification('Venta realizada con éxito.', 'success', 3500);
@@ -1294,6 +1342,8 @@ function Cashier({ user }) {
                         lastError: err?.message || 'Error de conexión al enviar venta.',
                         lastAttemptAt: Date.now(),
                     });
+                    const nextClearedRetryTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
+                    persistCashierStateSync(nextClearedRetryTabs, activeInventoryId, saleTabId);
                     updateTabById(saleTabId, () => createEmptyTab(saleTabId));
                     reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
                     showNotification(
@@ -1565,20 +1615,20 @@ function Cashier({ user }) {
                             <div className="right-controls">
                                 <div className="inventory-selector-wrapper">
                                     <label htmlFor="main-inventory-select">Inventario:</label>
-                                    <select
-                                        id="main-inventory-select"
-                                        className="app-inventory-selector"
-                                        value={activeInventoryId || ''}
-                                        onChange={(e) => handleInventoryChange(e.target.value)}
-                                        disabled={loading}
-                                    >
-                                        {inventories.length === 0 && <option>Cargando...</option>}
-                                        {inventories.map((inv) => (
-                                            <option key={inv.id} value={inv.id}>
-                                                {inv.name}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        <select
+                                            id="main-inventory-select"
+                                            className={`app-inventory-selector${isActiveWarehouse ? ' is-warehouse-selected' : ''}`}
+                                            value={activeInventoryId || ''}
+                                            onChange={(e) => handleInventoryChange(e.target.value)}
+                                            disabled={loading}
+                                        >
+                                            {inventories.length === 0 && <option>Cargando...</option>}
+                                            {inventories.map((inv) => (
+                                                <option key={inv.id} value={inv.id}>
+                                                    {inv.name}{isWarehouseInventory(inv) ? ' (Almacén · solo consulta)' : ''}
+                                                </option>
+                                            ))}
+                                        </select>
                                 </div>
 
                                 <button
@@ -1607,6 +1657,29 @@ function Cashier({ user }) {
 
                     {!loading && !error && (
                         <>
+                            {isActiveWarehouse && (
+                                <div className="cashier-warehouse-banner" role="alert">
+                                    <div className="cashier-warehouse-banner-copy">
+                                        <strong>
+                                            ⚠ Ventas bloqueadas · &ldquo;{activeInventory?.name || 'Almacén'}&rdquo; es un Almacén
+                                        </strong>
+                                        <span>
+                                            Desde un almacén solo se puede consultar stock o hacer transferencias. Elige un punto de venta
+                                            o cambia el tipo de inventario en <strong>Configuración</strong>.
+                                        </span>
+                                    </div>
+                                    {primaryPosInventory && (
+                                        <button
+                                            type="button"
+                                            className="cashier-warehouse-switch-btn"
+                                            onClick={() => handleInventoryChange(primaryPosInventory.id)}
+                                        >
+                                            Cambiar a {primaryPosInventory.name}
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+
                             <figure className="cart-area">
                                 <div className="cart-top-bar">
                                     <span className="cart-tab-label">
@@ -2300,16 +2373,25 @@ function Cashier({ user }) {
                                                 className={`confirm-btn confirm-btn-full${activePaymentMethod === 'debt' ? ' is-debt-confirm' : ''}`}
                                                 onClick={() => handleConfirmSale()}
                                                 disabled={
+                                                    isActiveWarehouse ||
                                                     cart.length === 0 ||
                                                     isProcessingSale ||
                                                     !activePaymentMethod ||
                                                     (activePaymentMethod === 'mixto' && multiPaySummary.paidBs <= 0)
                                                 }
                                                 aria-busy={isProcessingSale}
-                                                title={!activePaymentMethod ? 'Selecciona un método de pago para confirmar' : ''}
+                                                title={
+                                                    isActiveWarehouse
+                                                        ? 'No se puede vender desde un almacén'
+                                                        : !activePaymentMethod
+                                                            ? 'Selecciona un método de pago para confirmar'
+                                                            : ''
+                                                }
                                             >
-                                                {isProcessingSale
-                                                    ? 'Procesando…'
+                                                {isActiveWarehouse
+                                                    ? 'Almacén: ventas bloqueadas'
+                                                    : isProcessingSale
+                                                        ? 'Procesando…'
                                                     : cart.length === 0
                                                         ? 'Añade productos para vender'
                                                         : !activePaymentMethod
@@ -2690,23 +2772,29 @@ function Cashier({ user }) {
                         <h3>Seleccionar Inventario</h3>
                         <p style={{ marginBottom: '1rem', color: '#666' }}>¿Qué inventario deseas usar en el cashier?</p>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1rem' }}>
-                            {inventories.map((inv) => (
-                                <button
-                                    key={inv.id}
-                                    type="button"
-                                    className={activeInventoryId === inv.id ? 'primary' : 'outline secondary'}
-                                    onClick={() => {
-                                        setActiveInventoryId(inv.id);
-                                        const lsKey = user?.uid ? `activeInventory:${user.uid}` : null;
-                                        if (lsKey) localStorage.setItem(lsKey, inv.id);
-                                        setShowInventorySelectModal(false);
-                                        userInteractedRef.current = true;
-                                    }}
-                                    style={{ padding: '0.75rem', textAlign: 'left' }}
-                                >
-                                    {inv.name}
-                                </button>
-                            ))}
+                            {inventories.map((inv) => {
+                                const isWh = isWarehouseInventory(inv);
+                                return (
+                                    <button
+                                        key={inv.id}
+                                        type="button"
+                                        className={activeInventoryId === inv.id ? 'primary' : 'outline secondary'}
+                                        disabled={isWh}
+                                        onClick={() => {
+                                            if (isWh) return;
+                                            setActiveInventoryId(inv.id);
+                                            const lsKey = user?.uid ? `activeInventory:${user.uid}` : null;
+                                            if (lsKey) localStorage.setItem(lsKey, inv.id);
+                                            setShowInventorySelectModal(false);
+                                            userInteractedRef.current = true;
+                                        }}
+                                        style={{ padding: '0.75rem', textAlign: 'left', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                                    >
+                                        <span>{inv.name}</span>
+                                        <small style={{ opacity: 0.8 }}>{isWh ? 'Almacén (no vende)' : 'Punto de venta'}</small>
+                                    </button>
+                                );
+                            })}
                         </div>
                     </div>
                 </div>

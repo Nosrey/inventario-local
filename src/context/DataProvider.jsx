@@ -28,6 +28,8 @@ export function DataProvider({ children, user }) {
   const [pendingSales, setPendingSales] = useState(() => loadSalesQueue(uid));
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const firestoreNetworkEnabledRef = useRef(true);
+  const probeInFlightRef = useRef(null);
+  const consecutiveFailuresRef = useRef(0);
 
   const setFirestoreNetwork = useCallback(async (shouldBeOnline) => {
     if (process.env.NODE_ENV === 'test') return;
@@ -46,18 +48,25 @@ export function DataProvider({ children, user }) {
 
   // Active reachability probe using Image (avoids window.fetch so browser extensions
   // wrapping fetch never throw unhandled rejections while offline).
-  const checkConnectivity = useCallback(async () => {
+  // Requires 2 consecutive timeouts before disabling Firestore so brief Wi-Fi hiccups
+  // never cause network flapping / full snapshot re-renders.
+  const checkConnectivity = useCallback(async ({ immediateOffline = false } = {}) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      consecutiveFailuresRef.current = 2;
       setIsOnline(false);
       await setFirestoreNetwork(false);
       return false;
     }
     if (typeof Image === 'undefined' || process.env.NODE_ENV === 'test') {
+      consecutiveFailuresRef.current = 0;
       setIsOnline(true);
       return true;
     }
+    if (probeInFlightRef.current) {
+      return probeInFlightRef.current;
+    }
 
-    const reachable = await new Promise((resolve) => {
+    const probePromise = new Promise((resolve) => {
       let done = false;
       const img = new Image();
       const finish = (ok) => {
@@ -68,22 +77,38 @@ export function DataProvider({ children, user }) {
         img.onerror = null;
         resolve(ok);
       };
-      const timer = setTimeout(() => finish(false), 4000);
+      const timer = setTimeout(() => finish(false), 6500);
       img.onload = () => finish(true);
       img.onerror = () => finish(false);
       img.src = `https://www.gstatic.com/images/branding/product/1x/googleg_16dp.png?t=${Date.now()}`;
+    }).then(async (reachable) => {
+      if (reachable) {
+        consecutiveFailuresRef.current = 0;
+        setIsOnline(true);
+        await setFirestoreNetwork(true);
+        return true;
+      }
+      consecutiveFailuresRef.current += 1;
+      if (immediateOffline || consecutiveFailuresRef.current >= 2) {
+        setIsOnline(false);
+        await setFirestoreNetwork(false);
+        return false;
+      }
+      return true;
+    }).finally(() => {
+      probeInFlightRef.current = null;
     });
 
-    setIsOnline(reachable);
-    await setFirestoreNetwork(reachable);
-    return reachable;
+    probeInFlightRef.current = probePromise;
+    return probePromise;
   }, [setFirestoreNetwork]);
 
   const reportConnectionIssue = useCallback(() => {
+    consecutiveFailuresRef.current = 2;
     setIsOnline(false);
     setFirestoreNetwork(false);
     setTimeout(() => {
-      checkConnectivity().catch(() => {});
+      checkConnectivity({ immediateOffline: true }).catch(() => {});
     }, 3500);
   }, [checkConnectivity, setFirestoreNetwork]);
 
@@ -93,26 +118,23 @@ export function DataProvider({ children, user }) {
       checkConnectivity().catch(() => {});
     };
     const handleOffline = () => {
+      consecutiveFailuresRef.current = 2;
       setIsOnline(false);
       setFirestoreNetwork(false);
-    };
-    const handleFocus = () => {
-      checkConnectivity().catch(() => {});
     };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    window.addEventListener('focus', handleFocus);
 
     checkConnectivity().catch(() => {});
     const probeInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       checkConnectivity().catch(() => {});
-    }, 10000);
+    }, 25000);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('focus', handleFocus);
       clearInterval(probeInterval);
     };
   }, [checkConnectivity, setFirestoreNetwork]);
@@ -172,41 +194,50 @@ export function DataProvider({ children, user }) {
     const maybeDone = () => { if (gotP && gotI && gotB && gotS) setLoading(false); };
 
     const unsubProducts = onSnapshot(collection(db, 'products'), (snap) => {
-      setProductsMap(prev => {
-        const next = { ...prev };
-        snap.docChanges().forEach(c => {
-          const id = c.doc.id;
-          if (c.type === 'removed') delete next[id];
-          else next[id] = { docId: id, ...c.doc.data() };
+      const changes = snap.docChanges();
+      if (changes.length > 0) {
+        setProductsMap(prev => {
+          const next = { ...prev };
+          changes.forEach(c => {
+            const id = c.doc.id;
+            if (c.type === 'removed') delete next[id];
+            else next[id] = { docId: id, ...c.doc.data() };
+          });
+          return next;
         });
-        return next;
-      });
+      }
       gotP = true; maybeDone();
     }, () => { gotP = true; maybeDone(); });
 
     const unsubInventories = onSnapshot(collection(db, 'inventories'), (snap) => {
-      setInventories(prev => {
-        const map = new Map(prev.map(i => [i.id, i]));
-        snap.docChanges().forEach(c => {
-          const id = c.doc.id;
-          if (c.type === 'removed') map.delete(id);
-          else map.set(id, { id, ...c.doc.data() });
+      const changes = snap.docChanges();
+      if (changes.length > 0) {
+        setInventories(prev => {
+          const map = new Map(prev.map(i => [i.id, i]));
+          changes.forEach(c => {
+            const id = c.doc.id;
+            if (c.type === 'removed') map.delete(id);
+            else map.set(id, { id, ...c.doc.data() });
+          });
+          return Array.from(map.values()).sort((a, b) => a.id.localeCompare(b.id));
         });
-        return Array.from(map.values()).sort((a, b) => a.id.localeCompare(b.id));
-      });
+      }
       gotI = true; maybeDone();
     }, () => { gotI = true; maybeDone(); });
 
     const unsubBrands = onSnapshot(collection(db, 'brands'), (snap) => {
-      setBrands(prev => {
-        const map = new Map(prev.map(b => [b.id, b]));
-        snap.docChanges().forEach(c => {
-          const id = c.doc.id;
-          if (c.type === 'removed') map.delete(id);
-          else map.set(id, { id, ...c.doc.data() });
+      const changes = snap.docChanges();
+      if (changes.length > 0) {
+        setBrands(prev => {
+          const map = new Map(prev.map(b => [b.id, b]));
+          changes.forEach(c => {
+            const id = c.doc.id;
+            if (c.type === 'removed') map.delete(id);
+            else map.set(id, { id, ...c.doc.data() });
+          });
+          return Array.from(map.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         });
-        return Array.from(map.values()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-      });
+      }
       gotB = true; maybeDone();
     }, () => { gotB = true; maybeDone(); });
 
@@ -215,14 +246,18 @@ export function DataProvider({ children, user }) {
       { includeMetadataChanges: true },
       (snap) => {
         const data = snap.exists() ? snap.data() : {};
-        setSettings({
-          dolarBCV: parseFloat(data.dolarBCV) || 0,
-          dolarParalelo: parseFloat(data.dolarParalelo) || 0,
-        });
+        const nextBcv = parseFloat(data.dolarBCV) || 0;
+        const nextPar = parseFloat(data.dolarParalelo) || 0;
+        setSettings((prev) =>
+          prev.dolarBCV === nextBcv && prev.dolarParalelo === nextPar
+            ? prev
+            : { dolarBCV: nextBcv, dolarParalelo: nextPar }
+        );
         // If Firestore drops to cache-only after initial load, trigger a real connectivity probe
         if (gotS && snap.metadata?.fromCache) {
           checkConnectivity().catch(() => {});
         } else if (snap.metadata && snap.metadata.fromCache === false) {
+          consecutiveFailuresRef.current = 0;
           setIsOnline(true);
         }
         gotS = true; maybeDone();
@@ -231,9 +266,11 @@ export function DataProvider({ children, user }) {
     );
 
     const unsubUsers = onSnapshot(collection(db, 'users'), (snap) => {
+      const changes = snap.docChanges();
+      if (changes.length === 0) return;
       setUsersMap(prev => {
         const next = { ...prev };
-        snap.docChanges().forEach(c => {
+        changes.forEach(c => {
           const id = c.doc.id;
           if (c.type === 'removed') delete next[id];
           else next[id] = { uid: id, ...c.doc.data() };
@@ -243,9 +280,11 @@ export function DataProvider({ children, user }) {
     }, () => {/* ignore users errors */});
 
     const unsubDebtors = onSnapshot(collection(db, 'debtors'), (snap) => {
+      const changes = snap.docChanges();
+      if (changes.length === 0) return;
       setDebtors(prev => {
         const map = new Map(prev.map(d => [d.id, d]));
-        snap.docChanges().forEach(c => {
+        changes.forEach(c => {
           const id = c.doc.id;
           if (c.type === 'removed') map.delete(id);
           else map.set(id, { id, ...c.doc.data() });

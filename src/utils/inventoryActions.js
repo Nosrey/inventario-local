@@ -78,6 +78,56 @@ export function formatRestockClipboardList(items = []) {
 export const STOCK_ADJUST_SENTINEL = '__stock_adjust__';
 export const DEFAULT_HIDE_OUT_OF_STOCK_DAYS = 45;
 
+export const INVENTORY_ROLES = {
+  POS: 'pos',
+  WAREHOUSE: 'warehouse',
+};
+
+/**
+ * Pure helper: normalizes an inventory's role ('pos' | 'warehouse').
+ * Existing inventories without an explicit `role` default to 'pos' so
+ * nothing breaks until the admin configures them in Settings.
+ */
+export function getInventoryRole(inv) {
+  return inv?.role === INVENTORY_ROLES.WAREHOUSE ? INVENTORY_ROLES.WAREHOUSE : INVENTORY_ROLES.POS;
+}
+
+export function isWarehouseInventory(inv) {
+  return getInventoryRole(inv) === INVENTORY_ROLES.WAREHOUSE;
+}
+
+export function isPosInventory(inv) {
+  return getInventoryRole(inv) === INVENTORY_ROLES.POS;
+}
+
+export function getInventoryRoleLabel(inv) {
+  return isWarehouseInventory(inv) ? 'Almacén' : 'Punto de venta';
+}
+
+export function getDefaultPosInventory(inventories = []) {
+  const real = (Array.isArray(inventories) ? inventories : []).filter((i) => i && i.id && i.id !== 'total');
+  return real.find((i) => isPosInventory(i)) || real[0] || null;
+}
+
+export function getDefaultWarehouseInventory(inventories = [], excludeId = null) {
+  const real = (Array.isArray(inventories) ? inventories : []).filter(
+    (i) => i && i.id && i.id !== 'total' && i.id !== excludeId
+  );
+  return real.find((i) => isWarehouseInventory(i)) || real[0] || null;
+}
+
+/**
+ * Pure helper: deterministic fingerprint for a transfer draft so idempotency keys
+ * in localStorage never collide with a subsequent different transfer.
+ */
+export function buildTransferFingerprint({ fromInventoryId = '', toInventoryId = '', sums = {} } = {}) {
+  const pairs = Object.entries(sums || {})
+    .filter(([k, q]) => k && Number(q) > 0)
+    .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    .map(([k, q]) => `${k}:${Math.trunc(Number(q))}`);
+  return `${fromInventoryId}->${toInventoryId}|${pairs.join(',')}`;
+}
+
 function toEpochMsSafe(ts) {
   if (!ts) return 0;
   if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
@@ -258,6 +308,188 @@ export async function quickAdjustProductStock({
     });
 
     result = { before: currentQty, after: cleanQty, changed: true };
+  });
+
+  return result;
+}
+
+/**
+ * Atomically restocks a target inventory (e.g. Local / POS) by deducting from a source
+ * inventory (e.g. Depósito / Almacén), clearing "Por traer" and outOfStockSince, and
+ * recording a real revertible transfer in `history/main/transfers` plus an audit log
+ * in `history/main/inventoryEdits`.
+ */
+export async function quickRestockFromInventory({
+  db,
+  user,
+  productDocId,
+  productNumericId = null,
+  productName,
+  sourceInventoryId,
+  sourceInventoryName,
+  targetInventoryId,
+  targetInventoryName,
+  quantityToAdd,
+  reason = 'Reposición rápida',
+}) {
+  if (!db) throw new Error('Base de datos no disponible.');
+  if (!productDocId) throw new Error('Producto inválido.');
+  if (!sourceInventoryId || !targetInventoryId || sourceInventoryId === targetInventoryId) {
+    throw new Error('Selecciona inventarios de origen y destino distintos.');
+  }
+  const addQty = Math.trunc(Number(quantityToAdd));
+  if (!Number.isFinite(addQty) || addQty <= 0) {
+    throw new Error('La cantidad a reponer debe ser mayor a 0.');
+  }
+
+  const cleanReason = String(reason || 'Reposición rápida').trim() || 'Reposición rápida';
+  const cleanName = String(productName || '').trim() || String(productDocId);
+  const srcLabel = sourceInventoryName || sourceInventoryId;
+  const dstLabel = targetInventoryName || targetInventoryId;
+  const opId = `tr_qrestock_${productDocId}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const srcRef = doc(db, 'inventories', sourceInventoryId);
+  const dstRef = doc(db, 'inventories', targetInventoryId);
+  const prodRef = doc(db, 'products', productDocId);
+  const transferRef = doc(db, 'history', 'main', 'transfers', opId);
+  const histRef = doc(db, 'history', 'main', 'inventoryEdits', opId);
+
+  let result = {
+    changed: false,
+    before: 0,
+    after: 0,
+    sourceBefore: 0,
+    sourceAfter: 0,
+    deductedFromSource: 0,
+    addedToTarget: addQty,
+  };
+
+  await runTransaction(db, async (tx) => {
+    const [srcSnap, dstSnap, prodSnap, trSnap] = await Promise.all([
+      tx.get(srcRef),
+      tx.get(dstRef),
+      tx.get(prodRef),
+      tx.get(transferRef),
+    ]);
+    if (trSnap.exists()) return;
+
+    const sourceBefore = srcSnap.exists()
+      ? Math.max(0, Math.trunc(Number(srcSnap.data()?.products?.[productDocId]?.quantity) || 0))
+      : 0;
+    const targetBefore = dstSnap.exists()
+      ? Math.max(0, Math.trunc(Number(dstSnap.data()?.products?.[productDocId]?.quantity) || 0))
+      : 0;
+
+    const deducted = Math.min(sourceBefore, addQty);
+    const sourceAfter = Math.max(0, sourceBefore - deducted);
+    const targetAfter = targetBefore + addQty;
+
+    if (srcSnap.exists()) {
+      tx.update(srcRef, {
+        [`products.${productDocId}.quantity`]: sourceAfter,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      tx.set(srcRef, {
+        products: { [productDocId]: { quantity: sourceAfter } },
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (dstSnap.exists()) {
+      tx.update(dstRef, {
+        [`products.${productDocId}.quantity`]: targetAfter,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      tx.set(dstRef, {
+        products: { [productDocId]: { quantity: targetAfter } },
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (prodSnap.exists()) {
+      const pData = prodSnap.data() || {};
+      const prodUpdates = {};
+      if (pData.outOfStockSince) prodUpdates.outOfStockSince = null;
+      if (pData.needsRestock === true) {
+        prodUpdates.needsRestock = false;
+        prodUpdates.restockNote = '';
+        prodUpdates.restockMarkedAt = null;
+      }
+      if (Object.keys(prodUpdates).length > 0) {
+        tx.update(prodRef, { ...prodUpdates, updatedAt: serverTimestamp() });
+      }
+    }
+
+    // Real revertible transfer record in history/main/transfers
+    tx.set(transferRef, {
+      id: opId,
+      isQuickRestock: true,
+      reason: cleanReason,
+      transferredAt: serverTimestamp(),
+      transferredAtISO: new Date().toISOString(),
+      userId: user?.uid || null,
+      fromInventoryId: sourceInventoryId,
+      fromInventoryName: srcLabel,
+      toInventoryId: targetInventoryId,
+      toInventoryName: dstLabel,
+      items: [
+        {
+          productDocId,
+          productId: productNumericId ?? null,
+          name: cleanName,
+          quantity: addQty,
+          deductedFromOrigin: deducted,
+          originBefore: sourceBefore,
+          originAfter: sourceAfter,
+          destBefore: targetBefore,
+          destAfter: targetAfter,
+        },
+      ],
+      totals: { bs: 0, usdAdjusted: 0, usdInt: 0, bsDecimals: 0 },
+      summary: { itemCount: addQty, productLines: 1, totalUnits: addQty },
+    });
+
+    // Matching audit log in history/main/inventoryEdits
+    tx.set(histRef, {
+      id: opId,
+      type: 'quick_restock',
+      productId: productDocId,
+      productName: cleanName,
+      reason: `${cleanReason} (${srcLabel} → ${dstLabel})`,
+      changes: {
+        stock: [
+          {
+            inventoryId: sourceInventoryId,
+            inventoryName: srcLabel,
+            before: sourceBefore,
+            after: sourceAfter,
+          },
+          {
+            inventoryId: targetInventoryId,
+            inventoryName: dstLabel,
+            before: targetBefore,
+            after: targetAfter,
+          },
+        ],
+      },
+      userId: user?.uid || null,
+      createdAt: serverTimestamp(),
+    });
+
+    result = {
+      changed: true,
+      isQuickRestock: true,
+      before: targetBefore,
+      after: targetAfter,
+      sourceBefore,
+      sourceAfter,
+      sourceInventoryId,
+      sourceInventoryName: srcLabel,
+      deductedFromSource: deducted,
+      addedToTarget: addQty,
+    };
   });
 
   return result;

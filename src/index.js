@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom';
 import { HashRouter } from 'react-router-dom';
 import App from './components/App/App.js';
 import Auth from './components/Auth/Auth.js';
+import './components/Auth/Auth.css';
 import { getAuth, onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, getDoc, setDoc, getDocFromServer } from 'firebase/firestore';
 import { app, db } from './firebase.js';
@@ -173,10 +174,24 @@ function Root() {
 
   if (loadingAuth) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-        <article aria-busy="true" style={{ maxWidth: '320px', width: '100%', textAlign: 'center', margin: 0 }}>
-          Iniciando sesión…
-        </article>
+      <div className="boot-screen">
+        <div className="boot-card" role="status" aria-live="polite" aria-busy="true">
+          <div className="auth-logo-wrap boot-logo-wrap">
+            <img
+              src={`${process.env.PUBLIC_URL || ''}/brand-icon.png`}
+              alt="Iris Bellezas"
+              className="auth-logo-img"
+            />
+          </div>
+          <div className="auth-brand-titles">
+            <h1>Iris Bellezas</h1>
+            <p>Inventario y Punto de Venta</p>
+          </div>
+          <div className="boot-progress-track" aria-hidden="true">
+            <div className="boot-progress-bar" />
+          </div>
+          <p className="boot-status-text">Verificando sesión…</p>
+        </div>
       </div>
     );
   }

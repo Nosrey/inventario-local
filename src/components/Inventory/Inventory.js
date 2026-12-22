@@ -1955,9 +1955,11 @@ function Inventory({ user }) {
         onSuccess={(res) => {
           if (res?.changed) {
             showNotification(
-              `Stock actualizado en ${res.inventoryName}: ${res.before} → ${res.after}`,
+              res.isQuickRestock
+                ? `Reposición rápida: ${res.sourceInventoryName} (${res.sourceBefore} → ${res.sourceAfter}) → ${res.inventoryName} (${res.before} → ${res.after})`
+                : `Stock actualizado en ${res.inventoryName}: ${res.before} → ${res.after}`,
               'success',
-              3200
+              3600
             );
           }
         }}

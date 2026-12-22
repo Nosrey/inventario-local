@@ -567,11 +567,33 @@ function History() {
           const snap = await tx.get(transferRef);
           if (!snap.exists() || snap.data()?.refunded === true) return;
 
+          const fromSnap = fromInvRef ? await tx.get(fromInvRef) : null;
+          const toSnap = toInvRef ? await tx.get(toInvRef) : null;
+          const fromProducts = fromSnap?.exists() ? (fromSnap.data()?.products || {}) : {};
+          const toProducts = toSnap?.exists() ? (toSnap.data()?.products || {}) : {};
+
+          const deductedByProduct = {};
+          for (const it of sale.items || []) {
+            const pid = it.productDocId || it.productId;
+            if (!pid) continue;
+            const dQty = it.deductedFromOrigin !== undefined && it.deductedFromOrigin !== null
+              ? Math.max(0, Number(it.deductedFromOrigin) || 0)
+              : Math.max(0, Number(it.quantity) || 0);
+            deductedByProduct[pid] = (deductedByProduct[pid] || 0) + dQty;
+          }
+
           const fromUpdates = { updatedAt: serverTimestamp() };
           const toUpdates = { updatedAt: serverTimestamp() };
           for (const [pid, qty] of Object.entries(qtyByProduct)) {
-            if (isFromReal) fromUpdates[`products.${pid}.quantity`] = increment(qty);
-            if (isToReal) toUpdates[`products.${pid}.quantity`] = increment(-qty);
+            if (isFromReal) {
+              const curFrom = Math.max(0, Math.trunc(Number(fromProducts?.[pid]?.quantity) || 0));
+              const restoreFrom = deductedByProduct[pid] !== undefined ? deductedByProduct[pid] : qty;
+              fromUpdates[`products.${pid}.quantity`] = curFrom + restoreFrom;
+            }
+            if (isToReal) {
+              const curTo = Math.max(0, Math.trunc(Number(toProducts?.[pid]?.quantity) || 0));
+              toUpdates[`products.${pid}.quantity`] = Math.max(0, curTo - qty);
+            }
           }
           tx.update(transferRef, { refunded: true, refundedAt: serverTimestamp() });
           if (fromInvRef) tx.update(fromInvRef, fromUpdates);
@@ -825,7 +847,11 @@ function History() {
                       {sale.reason && <small className="h-adj-reason">{sale.reason}</small>}
                     </div>
                   ) : (sale.type === 'transfers' || sale.transferredAt ? (
-                    <span>{(sale.fromInventoryName || sale.fromInventoryId) + ' → ' + (sale.toInventoryName || sale.toInventoryId)}</span>
+                    <div className="h-adj-inv-cell">
+                      {sale.isQuickRestock && <span className="h-adj-badge">Reposición</span>}
+                      <span>{(sale.fromInventoryName || sale.fromInventoryId) + ' → ' + (sale.toInventoryName || sale.toInventoryId)}</span>
+                      {sale.reason && !sale.isStockAdjustment && <small className="h-adj-reason">{sale.reason}</small>}
+                    </div>
                   ) : (
                     sale.inventoryName || sale.inventoryId
                   ))

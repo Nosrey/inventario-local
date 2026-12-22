@@ -41,6 +41,7 @@ function ProductSearchModalBuys({
   const cameraPhotoRef = useRef(null);
 
   const listRef = useRef(null);
+  const listWrapperRef = useRef(null);
   const backdropRef = useRef(null);
   const inputRef = useRef(null);
   const qtyInputRef = useRef(null);
@@ -49,7 +50,16 @@ function ProductSearchModalBuys({
   const [viewportHeight, setViewportHeight] = useState(0);
   const [rowHeight, setRowHeight] = useState(74);
 
-  useEffect(() => { const h = setTimeout(() => setSearch(rawSearch), 120); return () => clearTimeout(h); }, [rawSearch]);
+  useEffect(() => {
+    const h = setTimeout(() => {
+      setSearch(rawSearch);
+      if (listRef.current && listRef.current.scrollTop !== 0) {
+        listRef.current.scrollTop = 0;
+      }
+      setScrollTop(0);
+    }, 120);
+    return () => clearTimeout(h);
+  }, [rawSearch]);
   useEffect(() => {
     if (isOpen) return;
     setRawSearch('');
@@ -103,26 +113,56 @@ function ProductSearchModalBuys({
     return +(bs / bcv);
   }, [appSettings]);
 
-  const searcher = useMemo(() => createSearcher(productsWithStock || [], { keys: ['name', 'id', 'docId'], nameKey: 'name', maxResults: 800, minScore: 8 }), [productsWithStock]);
+  const stockByDocId = useMemo(() => {
+    const map = new Map();
+    for (const p of productsWithStock) {
+      map.set(p.docId || p.id, p);
+    }
+    return map;
+  }, [productsWithStock]);
+
+  const searcher = useMemo(
+    () => createSearcher(allProducts || [], { keys: ['name', 'id', 'docId'], nameKey: 'name', maxResults: 800, minScore: 8 }),
+    [allProducts]
+  );
 
   const filtered = useMemo(() => {
     if (!search.trim()) return productsWithStock;
     try {
       const results = searcher.search(search, { maxResults: 800, minScore: 6 });
-      return results.map(r => r.item);
+      return results.map(r => stockByDocId.get(r.item.docId || r.item.id) || r.item);
     } catch (e) {
       const q = search.toLowerCase();
       return productsWithStock.filter(p => p.name?.toLowerCase().includes(q) || String(p.id).includes(q));
     }
-  }, [search, productsWithStock, searcher]);
+  }, [search, productsWithStock, searcher, stockByDocId]);
 
   useEffect(() => { if (focusIndex >= filtered.length) setFocusIndex(filtered.length - 1); }, [filtered, focusIndex]);
 
   useLayoutEffect(() => {
     if (!isOpen) return;
-    const el = listRef.current; if (!el) return;
-    const compute = () => { setViewportHeight(el.clientHeight); const styles = window.getComputedStyle(document.documentElement); const cssVar = styles.getPropertyValue('--lps-row-height').trim(); const parsed = parseInt(cssVar, 10); if (parsed > 20 && parsed < 300) setRowHeight(parsed); };
-    compute(); const ro = new ResizeObserver(compute); ro.observe(el); window.addEventListener('orientationchange', compute); window.addEventListener('resize', compute); return () => { ro.disconnect(); window.removeEventListener('orientationchange', compute); window.removeEventListener('resize', compute); };
+    const wrapperEl = listWrapperRef.current || listRef.current;
+    if (!wrapperEl) return;
+    const compute = () => {
+      const nextH = wrapperEl.clientHeight;
+      if (nextH > 0) {
+        setViewportHeight(prev => (Math.abs(prev - nextH) < 4 ? prev : nextH));
+      }
+      const styles = window.getComputedStyle(document.documentElement);
+      const cssVar = styles.getPropertyValue('--lps-row-height').trim();
+      const parsed = parseInt(cssVar, 10);
+      if (parsed > 20 && parsed < 300) setRowHeight(prev => (prev === parsed ? prev : parsed));
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(wrapperEl);
+    window.addEventListener('orientationchange', compute);
+    window.addEventListener('resize', compute);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('orientationchange', compute);
+      window.removeEventListener('resize', compute);
+    };
   }, [isOpen]);
 
   useEffect(() => { if (!isOpen) return; const el = listRef.current; if (!el) return; let ticking = false; const onScroll = () => { if (!ticking) { requestAnimationFrame(() => { setScrollTop(el.scrollTop); ticking = false; }); ticking = true; } }; el.addEventListener('scroll', onScroll, { passive: true }); return () => el.removeEventListener('scroll', onScroll); }, [isOpen]);
@@ -136,7 +176,10 @@ function ProductSearchModalBuys({
 
   const handleClear = () => {
     setRawSearch('');
-  }
+    setSearch('');
+    if (listRef.current) listRef.current.scrollTop = 0;
+    setScrollTop(0);
+  };
 
   const showModalNotice = useCallback((message, type = 'error', ms = 2600) => { setModalNotice({ message, type }); if (showModalNotice._t) clearTimeout(showModalNotice._t); showModalNotice._t = setTimeout(() => setModalNotice(null), ms); }, []);
 
@@ -243,7 +286,13 @@ function ProductSearchModalBuys({
     });
   }, []);
   const setQuantityFromInput = useCallback((raw) => { const cleaned = raw.replace(/[^\d]/g, ''); setQtyInputValue(cleaned); setQtyDialog(d => { if (!d) return d; if (cleaned === '') return { ...d, quantity: 1 }; const q = parseInt(cleaned, 10); return { ...d, quantity: Number.isNaN(q) || q < 1 ? 1 : q }; }); }, []);
-  useEffect(() => { if (qtyDialog) { const t = setTimeout(() => { qtyInputRef.current?.focus(); }, 40); return () => clearTimeout(t); } }, [qtyDialog]);
+  const qtyDialogProductKey = qtyDialog ? (qtyDialog.product?.docId || qtyDialog.product?.id || '__open__') : null;
+  useEffect(() => {
+    if (qtyDialogProductKey) {
+      const t = setTimeout(() => { qtyInputRef.current?.focus(); }, 40);
+      return () => clearTimeout(t);
+    }
+  }, [qtyDialogProductKey]);
 
   const attemptSelect = useCallback((p) => { openQtyDialog(p); }, [openQtyDialog]);
   const handlePhotoChange = (event) => {
@@ -536,7 +585,7 @@ function ProductSearchModalBuys({
           </div>
         </div>
 
-        <div className="lps-list-wrapper">
+        <div ref={listWrapperRef} className="lps-list-wrapper">
           {!activeInventoryId && <p className="lps-hint">Selecciona un inventario.</p>}
           {activeInventoryId && filtered.length === 0 && <p className="lps-hint">No se encontraron productos.</p>}
 
