@@ -1,4 +1,4 @@
-import { collection, getDocs, limit, orderBy, query, startAfter } from 'firebase/firestore';
+import { collection, getDocs, limit, orderBy, query, startAfter, Timestamp, where } from 'firebase/firestore';
 import { toMillisSafe } from './productTracker';
 
 /**
@@ -18,6 +18,7 @@ import { toMillisSafe } from './productTracker';
  */
 
 const PAGE_SIZE = 400;
+const NEWEST_REFRESH_TTL_MS = 60 * 1000;
 
 const cacheState = {
   sells: createBucket(),
@@ -31,6 +32,8 @@ function createBucket() {
     docsList: [],
     cursor: null,
     oldestLoadedMs: null,
+    newestLoadedMs: null,
+    lastNewestRefreshAt: 0,
     exhausted: false,
     inFlight: null,
   };
@@ -83,12 +86,15 @@ function compactDoc(colName, docSnap) {
 function rebuildList(bucket) {
   bucket.docsList = Array.from(bucket.docsById.values());
   let minMs = null;
+  let maxMs = null;
   for (const item of bucket.docsList) {
-    if (item._tsMs > 0 && (minMs === null || item._tsMs < minMs)) {
-      minMs = item._tsMs;
+    if (item._tsMs > 0) {
+      if (minMs === null || item._tsMs < minMs) minMs = item._tsMs;
+      if (maxMs === null || item._tsMs > maxMs) maxMs = item._tsMs;
     }
   }
   bucket.oldestLoadedMs = minMs;
+  bucket.newestLoadedMs = maxMs;
 }
 
 export function getHistoryCacheSnapshot(colName) {
@@ -131,7 +137,34 @@ export async function ensureHistoryCoverage({
     return bucket.oldestLoadedMs !== null && bucket.oldestLoadedMs <= targetStartMs;
   };
 
+  const refreshNewestIfStale = async () => {
+    if (!bucket.newestLoadedMs) return;
+    if (Date.now() - bucket.lastNewestRefreshAt < NEWEST_REFRESH_TTL_MS) return;
+    bucket.lastNewestRefreshAt = Date.now();
+    try {
+      const colRef = collection(db, 'history', 'main', colName);
+      const snap = await getDocs(
+        query(
+          colRef,
+          where(timeField, '>', Timestamp.fromMillis(bucket.newestLoadedMs)),
+          orderBy(timeField, 'desc'),
+          limit(200)
+        )
+      );
+      if (!snap.empty) {
+        snap.docs.forEach((docSnap) => {
+          const entry = compactDoc(colName, docSnap);
+          bucket.docsById.set(entry.id, entry);
+        });
+        rebuildList(bucket);
+      }
+    } catch {
+      // Soft ignore if offline or index missing; existing cached docs remain available
+    }
+  };
+
   if (isAlreadyCovered()) {
+    await refreshNewestIfStale();
     return getHistoryCacheSnapshot(colName);
   }
 

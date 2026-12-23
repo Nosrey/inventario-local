@@ -47,6 +47,7 @@ import {
     isPosInventory,
     isWarehouseInventory,
 } from '../../utils/inventoryActions.js';
+import { normalizeProductName } from '../../utils/productVariants.js';
 import './Cashier.css';
 
 const PAYMENT_METHODS = [
@@ -99,7 +100,7 @@ const normalizeTab = (rawTab, fallbackId) => {
             const prev = dedup.get(key);
             dedup.set(key, { ...prev, quantity: prev.quantity + qty });
         } else {
-            dedup.set(key, { ...item, docId: key, quantity: qty });
+            dedup.set(key, { ...item, docId: key, name: normalizeProductName(item.name), quantity: qty });
         }
     }
 
@@ -148,6 +149,7 @@ function Cashier({ user }) {
         debtors,
         isOnline,
         pendingSales,
+        patchInventoryStockLocal,
         reportConnectionIssue,
     } = useData();
 
@@ -265,6 +267,7 @@ function Cashier({ user }) {
 
     // Helpers to update a specific tab cleanly
     const updateTabById = useCallback((tabId, updater) => {
+        userInteractedRef.current = true;
         setTabs((prev) =>
             prev.map((t) => (t.id === tabId ? (typeof updater === 'function' ? updater(t) : { ...t, ...updater }) : t))
         );
@@ -478,9 +481,15 @@ function Cashier({ user }) {
     }, []);
 
     // Phase 2: reconcile with live stock once inventories load
+    // Guard: if the user already interacted (added/removed/confirmed a sale) before inventories
+    // arrived, NEVER overwrite live tabs with an older snapshot from localStorage.
     useEffect(() => {
         if (loadedFromCacheRef.current) return;
         if (!inventories.length) return;
+        if (userInteractedRef.current) {
+            loadedFromCacheRef.current = true;
+            return;
+        }
         try {
             const keys = makeCacheKeys();
             let raw = null;
@@ -546,15 +555,38 @@ function Cashier({ user }) {
     }, [activeInventoryId, activeTabId, user?.uid]);
 
     const persistReadyRef = useRef(false);
+    const latestPersistPayloadRef = useRef({ tabs, activeInventoryId, activeTabId });
+    latestPersistPayloadRef.current = { tabs, activeInventoryId, activeTabId };
+
+    // Debounce background localStorage writes while typing (250ms) and flush cleanly
+    // on tab close / pagehide / unmount so zero cart edits are ever lost.
     useEffect(() => {
         if (!persistReadyRef.current) {
             // Skip first render commit so empty initialTabs never clobbers stored cache
             persistReadyRef.current = true;
-            return;
+            return undefined;
         }
-        if (!quickLoadedRef.current) return;
-        persistCashierStateSync(tabs, activeInventoryId, activeTabId);
+        if (!quickLoadedRef.current) return undefined;
+        const timer = setTimeout(() => {
+            persistCashierStateSync(tabs, activeInventoryId, activeTabId);
+        }, 250);
+        return () => clearTimeout(timer);
     }, [tabs, activeInventoryId, activeTabId, persistCashierStateSync]);
+
+    useEffect(() => {
+        const flushNow = () => {
+            if (!quickLoadedRef.current) return;
+            const cur = latestPersistPayloadRef.current;
+            persistCashierStateSync(cur.tabs, cur.activeInventoryId, cur.activeTabId);
+        };
+        window.addEventListener('pagehide', flushNow);
+        window.addEventListener('beforeunload', flushNow);
+        return () => {
+            window.removeEventListener('pagehide', flushNow);
+            window.removeEventListener('beforeunload', flushNow);
+            flushNow();
+        };
+    }, [persistCashierStateSync]);
 
     // Inventory selection fallback (prefers a Punto de venta inventory)
     useEffect(() => {
@@ -936,13 +968,27 @@ function Cashier({ user }) {
         });
     };
 
-    // Reconcile other tabs after a sale (by explicit saleTabId)
-    const reconcileOtherTabsAfterSale = useCallback((soldItems, saleTabId, invSnapshot) => {
+    // Atomically clear the completed tab, reconcile remaining tabs against updated stock,
+    // and synchronously persist the final state to localStorage so a sold tab can NEVER return.
+    const finalizeSoldTab = useCallback((saleTabId, soldItems, invSnapshot, { deductLocalStock = false } = {}) => {
+        userInteractedRef.current = true;
         try {
             const soldMap = soldItems.reduce((m, it) => {
                 m[it.productDocId] = (m[it.productDocId] || 0) + Number(it.quantity || 0);
                 return m;
             }, {});
+
+            if (deductLocalStock && typeof patchInventoryStockLocal === 'function') {
+                const patches = Object.entries(soldMap).map(([pid, qty]) => {
+                    const currentQty = Number(invSnapshot.products?.[pid]?.quantity) || 0;
+                    return {
+                        inventoryId: invSnapshot.id,
+                        productDocId: pid,
+                        quantity: Math.max(0, currentQty - qty),
+                    };
+                });
+                patchInventoryStockLocal(patches);
+            }
 
             const pendingMap = getPendingReservedMap(pendingSales, invSnapshot.id);
             const stockAfterMap = {};
@@ -954,7 +1000,11 @@ function Cashier({ user }) {
 
             const adjustedInfo = [];
             setTabs((prevTabs) => {
-                const clone = prevTabs.map((t) => ({ ...t, cart: (t.cart || []).map((i) => ({ ...i })) }));
+                const clone = prevTabs.map((t) =>
+                    t.id === saleTabId
+                        ? createEmptyTab(saleTabId)
+                        : { ...t, cart: (t.cart || []).map((i) => ({ ...i })) }
+                );
                 const otherTabs = clone
                     .filter((t) => t.id !== saleTabId)
                     .sort((a, b) => Number(a.id) - Number(b.id));
@@ -976,6 +1026,7 @@ function Cashier({ user }) {
                 for (const t of clone) {
                     t.cart = t.cart.filter((i) => Number(i.quantity) > 0);
                 }
+                persistCashierStateSync(clone, invSnapshot.id, saleTabId);
                 return clone;
             });
 
@@ -989,8 +1040,9 @@ function Cashier({ user }) {
             }
         } catch (reconErr) {
             console.warn('Reconciliación de pestañas fallida:', reconErr);
+            updateTabById(saleTabId, () => createEmptyTab(saleTabId));
         }
-    }, [pendingSales, showNotification]);
+    }, [patchInventoryStockLocal, pendingSales, persistCashierStateSync, showNotification, updateTabById]);
 
     // Confirm sale — offline-safe, idempotent, zero double-clicks, zero tab leakage
     const handleConfirmSale = async (options = {}) => {
@@ -1160,7 +1212,7 @@ function Cashier({ user }) {
                 return {
                     productDocId: item.docId,
                     productId: item.id ?? null,
-                    name: item.name,
+                    name: normalizeProductName(item.name),
                     quantity: Number(item.quantity),
                     unitPriceUSD: to2(item.price),
                     ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
@@ -1199,10 +1251,7 @@ function Cashier({ user }) {
                     initialPaidBs: tabMultiSummary.paidBs,
                 });
 
-                const nextClearedDebtTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
-                persistCashierStateSync(nextClearedDebtTabs, activeInventoryId, saleTabId);
-                updateTabById(saleTabId, () => createEmptyTab(saleTabId));
-                reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                finalizeSoldTab(saleTabId, items, activeInv, { deductLocalStock: true });
                 showNotification(
                     tabMultiSummary.paidBs > 0
                         ? `Deuda registrada para ${dInfo.customerName.trim()} (con abono inicial de ${formatBs(tabMultiSummary.paidBs)}).`
@@ -1308,10 +1357,7 @@ function Cashier({ user }) {
                     status: 'pending',
                     lastError: 'Guardada sin conexión.',
                 });
-                const nextClearedOfflineTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
-                persistCashierStateSync(nextClearedOfflineTabs, activeInventoryId, saleTabId);
-                updateTabById(saleTabId, () => createEmptyTab(saleTabId));
-                reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                finalizeSoldTab(saleTabId, items, activeInv, { deductLocalStock: false });
                 showNotification(
                     'Sin conexión: venta guardada en pendientes. Se subirá automáticamente al volver internet.',
                     'info',
@@ -1321,12 +1367,8 @@ function Cashier({ user }) {
             }
 
             try {
-                await commitSaleToFirestore(db, saleRecord, { timeoutMs: 10000 });
-                // Persistir limpieza de pestaña de forma síncrona por si el usuario cambia de vista inmediatamente
-                const nextClearedTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
-                persistCashierStateSync(nextClearedTabs, activeInventoryId, saleTabId);
-                updateTabById(saleTabId, () => createEmptyTab(saleTabId));
-                reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                await commitSaleToFirestore(db, saleRecord, { timeoutMs: 14000 });
+                finalizeSoldTab(saleTabId, items, activeInv, { deductLocalStock: true });
                 showNotification('Venta realizada con éxito.', 'success', 3500);
             } catch (err) {
                 console.error('Error al procesar la venta:', err);
@@ -1342,10 +1384,7 @@ function Cashier({ user }) {
                         lastError: err?.message || 'Error de conexión al enviar venta.',
                         lastAttemptAt: Date.now(),
                     });
-                    const nextClearedRetryTabs = tabs.map((t) => (t.id === saleTabId ? createEmptyTab(saleTabId) : t));
-                    persistCashierStateSync(nextClearedRetryTabs, activeInventoryId, saleTabId);
-                    updateTabById(saleTabId, () => createEmptyTab(saleTabId));
-                    reconcileOtherTabsAfterSale(items, saleTabId, activeInv);
+                    finalizeSoldTab(saleTabId, items, activeInv, { deductLocalStock: false });
                     showNotification(
                         'Conexión inestable: venta guardada en pendientes. Puedes seguir vendiendo, se sincronizará sola.',
                         'info',
@@ -1625,7 +1664,7 @@ function Cashier({ user }) {
                                             {inventories.length === 0 && <option>Cargando...</option>}
                                             {inventories.map((inv) => (
                                                 <option key={inv.id} value={inv.id}>
-                                                    {inv.name}{isWarehouseInventory(inv) ? ' (Almacén · solo consulta)' : ''}
+                                                    {inv.name}{isWarehouseInventory(inv) ? ' (Almacén)' : ''}
                                                 </option>
                                             ))}
                                         </select>
@@ -1762,7 +1801,7 @@ function Cashier({ user }) {
                                                         </button>
                                                     )}
                                                     <div className="cart-product-text">
-                                                        <span className="cart-name">{item.name}</span>
+                                                        <span className="cart-name">{normalizeProductName(item.name)}</span>
                                                         {item.customPrice && (
                                                             <small style={{ color: 'var(--c-accent)' }}>Precio personalizado</small>
                                                         )}

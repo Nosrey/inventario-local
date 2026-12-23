@@ -5,6 +5,9 @@ import {
   getPendingReservedMap,
   loadSalesQueue,
   processSalesQueue,
+  resetStuckSyncingSales,
+  retrySingleSale,
+  sanitizeTotalsForFirestore,
   saveSalesQueue,
 } from './salesQueue';
 
@@ -160,6 +163,7 @@ describe('salesQueue offline outbox & idempotency', () => {
       const tx = {
         get: async (ref) => {
           if (ref.startsWith('history/')) return { exists: () => false };
+          if (ref.startsWith('products/')) return { exists: () => true, data: () => ({}) };
           return {
             exists: () => true,
             data: () => ({ products: { 'prod-1': { quantity: 2 }, 'prod-2': { quantity: 1 } } }),
@@ -191,5 +195,100 @@ describe('salesQueue offline outbox & idempotency', () => {
     expect(updateSpy).toHaveBeenCalledWith('products/prod-1', { outOfStockSince: 'SERVER_TS' });
     // prod-2 still has 5 in another inventory -> must NOT stamp outOfStockSince
     expect(updateSpy).not.toHaveBeenCalledWith('products/prod-2', { outOfStockSince: 'SERVER_TS' });
+  });
+
+  test('commitSaleToFirestore skips outOfStockSince update safely if product doc is missing and sanitizes float totals', async () => {
+    const updateSpy = jest.fn();
+    const setSpy = jest.fn();
+    const fakeRunTx = async (_db, callback) => {
+      const tx = {
+        get: async (ref) => {
+          if (ref.startsWith('history/')) return { exists: () => false };
+          if (ref === 'products/prod-missing') return { exists: () => false };
+          return {
+            exists: () => true,
+            data: () => ({ products: { 'prod-missing': { quantity: 1 } } }),
+          };
+        },
+        update: updateSpy,
+        set: setSpy,
+      };
+      return callback(tx);
+    };
+
+    const sale = makeSampleSale({
+      saleId: 'sell_missing_doc',
+      otherStockByProduct: { 'prod-missing': 0 },
+      items: [
+        { productDocId: 'prod-missing', name: 'Viejo', quantity: 1, unitPriceUSD: 5, subtotalBs: 1000 },
+      ],
+      totals: { bs: 1000.4, usdAdjusted: 10.55, usdInt: 10.9, bsDecimals: -5 },
+    });
+
+    await commitSaleToFirestore({}, sale, {
+      runTx: fakeRunTx,
+      docFn: (_db, ...parts) => parts.join('/'),
+      incrementFn: (n) => ({ __inc: n }),
+      timestampFn: () => 'SERVER_TS',
+    });
+
+    // Must NOT try to update nonexistent product doc
+    expect(updateSpy).not.toHaveBeenCalledWith('products/prod-missing', expect.anything());
+    // Totals must satisfy Firestore integer rules
+    const saved = setSpy.mock.calls[0][1];
+    expect(saved.totals.bs).toBe(1000);
+    expect(saved.totals.usdInt).toBe(10);
+    expect(saved.totals.bsDecimals).toBe(0);
+    expect(sanitizeTotalsForFirestore({ bs: -10, usdInt: 3.7, bsDecimals: 12.6 })).toEqual({
+      bs: 0,
+      subtotalBs: 0,
+      usdAdjusted: 0,
+      baseUsd: 0,
+      usdInt: 3,
+      bsDecimals: 13,
+    });
+  });
+
+  test('resetStuckSyncingSales recovers interrupted sales and failed items do not block healthy sales behind them', async () => {
+    saveSalesQueue(uid, [
+      makeSampleSale({ saleId: 'sell_bad', status: 'syncing' }),
+      makeSampleSale({ saleId: 'sell_good', status: 'syncing' }),
+    ]);
+
+    const recovered = resetStuckSyncingSales(uid);
+    expect(recovered.every((s) => s.status === 'pending')).toBe(true);
+
+    const committed = [];
+    const mockCommit = async (_db, sale) => {
+      if (sale.saleId === 'sell_bad') {
+        const err = new Error('Invalid schema');
+        err.code = 'invalid-argument';
+        throw err;
+      }
+      committed.push(sale.saleId);
+      return { saleId: sale.saleId, alreadyProcessed: false };
+    };
+
+    // sell_bad fails non-retryably -> sell_good STILL syncs instead of being blocked!
+    const res1 = await processSalesQueue({ db: {}, uid, commitFn: mockCommit });
+    expect(res1.syncedCount).toBe(1);
+    expect(res1.failedCount).toBe(1);
+    expect(res1.remainingCount).toBe(1);
+    expect(committed).toEqual(['sell_good']);
+    expect(loadSalesQueue(uid)[0].status).toBe('failed');
+
+    // Manual single retry succeeds when fixed/retried
+    const res2 = await retrySingleSale({
+      db: {},
+      uid,
+      saleId: 'sell_bad',
+      commitFn: async (_db, sale) => {
+        committed.push(sale.saleId);
+        return { saleId: sale.saleId, alreadyProcessed: false };
+      },
+    });
+    expect(res2.syncedCount).toBe(1);
+    expect(res2.remainingCount).toBe(0);
+    expect(committed).toEqual(['sell_good', 'sell_bad']);
   });
 });

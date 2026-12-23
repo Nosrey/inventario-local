@@ -6,6 +6,8 @@ import { db } from '../../firebase.js';
 import { useData } from '../../context/DataProvider.jsx';
 import { formatBs, formatUSD } from '../../utils/currency.js';
 import { ALL_PAYMENT_LABELS } from '../../utils/payments.js';
+import { normalizeProductName } from '../../utils/productVariants.js';
+import { useAppUpdate } from '../../hooks/useAppUpdate.js';
 
 function Navbar({ title, rightContent, onLogout, user }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -18,10 +20,20 @@ function Navbar({ title, rightContent, onLogout, user }) {
     isOnline,
     pendingSales,
     isSyncingQueue,
+    lastSyncNotice,
+    dismissSyncNotice,
     syncPendingSales,
+    retryPendingSale,
     discardPendingSale,
     openDebtsCount,
   } = useData();
+  const {
+    hasUpdate,
+    isUpdateVisible,
+    isApplying: isApplyingUpdate,
+    applyUpdate,
+    snoozeUpdate,
+  } = useAppUpdate({ isOnline });
 
   useEffect(() => {
     let mounted = true;
@@ -63,27 +75,42 @@ function Navbar({ title, rightContent, onLogout, user }) {
   const closeMenu = () => setMenuOpen(false);
 
   const pendingCount = pendingSales.length;
+  const failedCount = pendingSales.filter((s) => s?.status === 'failed').length;
   const statusVariant = !isOnline
     ? 'offline'
-    : pendingCount > 0
-      ? 'pending'
-      : 'online';
+    : failedCount > 0
+      ? 'error'
+      : pendingCount > 0
+        ? 'pending'
+        : 'online';
 
   const statusText = !isOnline
     ? (pendingCount > 0 ? `Sin conexión · ${pendingCount}` : 'Sin conexión')
     : isSyncingQueue
       ? `Subiendo (${pendingCount})…`
-      : pendingCount > 0
-        ? `${pendingCount} pend.`
-        : 'En línea';
+      : failedCount > 0
+        ? `${failedCount} con error`
+        : pendingCount > 0
+          ? `${pendingCount} pend.`
+          : 'En línea';
 
   const handleManualSync = async () => {
     setSyncMessage('');
-    const res = await syncPendingSales();
+    const res = await syncPendingSales({ includeFailed: true, silent: true });
     if (res.syncedCount > 0 && res.remainingCount === 0) {
       setSyncMessage(`Se sincronizaron ${res.syncedCount} venta(s) correctamente.`);
     } else if (res.syncedCount > 0) {
       setSyncMessage(`Sincronizadas ${res.syncedCount}. Quedan ${res.remainingCount} pendiente(s).`);
+    } else if (res.lastError) {
+      setSyncMessage(res.lastError);
+    }
+  };
+
+  const handleRetrySingle = async (saleId) => {
+    setSyncMessage('');
+    const res = await retryPendingSale(saleId);
+    if (res.syncedCount > 0) {
+      setSyncMessage('Venta sincronizada correctamente en la base de datos.');
     } else if (res.lastError) {
       setSyncMessage(res.lastError);
     }
@@ -114,6 +141,21 @@ function Navbar({ title, rightContent, onLogout, user }) {
               <span className="net-status-dot" aria-hidden="true" />
               <span>{statusText}</span>
             </button>
+            {hasUpdate && !isUpdateVisible && (
+              <button
+                type="button"
+                className="app-update-chip"
+                onClick={applyUpdate}
+                disabled={isApplyingUpdate}
+                title="Hay una nueva versión lista. Toca para actualizar."
+              >
+                <svg className="app-update-chip-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <polyline points="21 3 21 9 15 9" />
+                </svg>
+                <span>Actualizar</span>
+              </button>
+            )}
           </div>
 
           <ul className="desktop-nav">
@@ -181,6 +223,68 @@ function Navbar({ title, rightContent, onLogout, user }) {
         )}
       </nav>
 
+      {isUpdateVisible && (
+        <div className="app-update-banner" role="alert" aria-live="polite">
+          <div className="app-update-banner-inner">
+            <div className="app-update-banner-main">
+              <div className="app-update-banner-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <polyline points="21 3 21 9 15 9" />
+                </svg>
+              </div>
+              <div className="app-update-banner-text">
+                <div className="app-update-banner-title-row">
+                  <strong>Nueva versión disponible</strong>
+                </div>
+                <p>Actualiza para aplicar las mejoras recientes. Tus pestañas y ventas pendientes se conservan.</p>
+              </div>
+            </div>
+            <div className="app-update-banner-actions">
+              <button
+                type="button"
+                className="app-update-btn-later"
+                onClick={snoozeUpdate}
+                disabled={isApplyingUpdate}
+              >
+                Más tarde
+              </button>
+              <button
+                type="button"
+                className="app-update-btn-primary"
+                onClick={applyUpdate}
+                disabled={isApplyingUpdate}
+              >
+                <svg className={`app-update-btn-svg${isApplyingUpdate ? ' is-spinning' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <polyline points="21 3 21 9 15 9" />
+                </svg>
+                <span>{isApplyingUpdate ? 'Actualizando…' : 'Actualizar ahora'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lastSyncNotice && (
+        <div
+          className={`app-toast app-toast-fixed ${lastSyncNotice.type || 'info'}`}
+          data-icon={lastSyncNotice.type === 'success' ? '✓' : lastSyncNotice.type === 'error' ? '!' : 'ℹ'}
+          role="status"
+          aria-live="polite"
+          onClick={() => {
+            if (lastSyncNotice.type === 'error') {
+              setSyncMessage('');
+              setQueueModalOpen(true);
+            }
+            dismissSyncNotice();
+          }}
+          style={{ cursor: 'pointer' }}
+        >
+          {lastSyncNotice.message}
+        </div>
+      )}
+
       {queueModalOpen && (
         <div className="queue-modal-backdrop" role="dialog" aria-modal="true" aria-label="Ventas pendientes de sincronización" onMouseDown={(e) => { if (e.target === e.currentTarget) setQueueModalOpen(false); }}>
           <div className="queue-modal-card">
@@ -212,7 +316,12 @@ function Navbar({ title, rightContent, onLogout, user }) {
                         <div>
                           <strong>{sale.inventoryName || sale.inventoryId}</strong>
                           <span className="queue-item-time">
-                            {new Date(sale.createdAt || sale.queuedAt || Date.now()).toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' })}
+                            {new Date(sale.createdAt || sale.queuedAt || Date.now()).toLocaleString('es-VE', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
                           </span>
                         </div>
                         <span className={`queue-badge is-${sale.status || 'pending'}`}>
@@ -227,7 +336,7 @@ function Navbar({ title, rightContent, onLogout, user }) {
                       </div>
 
                       <div className="queue-item-items">
-                        {(sale.items || []).map((it) => `${it.quantity}× ${it.name}`).join(', ')}
+                        {(sale.items || []).map((it) => `${it.quantity}× ${normalizeProductName(it.name)}`).join(', ')}
                       </div>
 
                       {sale.lastError && (
@@ -237,6 +346,14 @@ function Navbar({ title, rightContent, onLogout, user }) {
                       )}
 
                       <div className="queue-item-actions">
+                        <button
+                          type="button"
+                          className="queue-retry-btn"
+                          disabled={!isOnline || isSyncingQueue}
+                          onClick={() => handleRetrySingle(sale.saleId)}
+                        >
+                          Reintentar
+                        </button>
                         <button
                           type="button"
                           className="queue-discard-btn"

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { doc, setDoc, writeBatch, runTransaction, deleteDoc, deleteField, serverTimestamp, getDoc, getDocFromServer, collection, addDoc, query, where, getDocs, orderBy, limit, startAfter, Timestamp } from 'firebase/firestore';
-import { getStorage, ref as storageRef, uploadBytesResumable, uploadBytes, getDownloadURL, deleteObject, ref as refFromPath, listAll } from 'firebase/storage';
+import React, { useState, useEffect, useMemo } from 'react';
+import { doc, setDoc, writeBatch, runTransaction, deleteField, serverTimestamp, getDoc, getDocFromServer, collection, addDoc, query, where, getDocs, orderBy, limit, startAfter, Timestamp } from 'firebase/firestore';
+import { getStorage, ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject, listAll } from 'firebase/storage';
 import { db } from '../../firebase.js';
 import { useData } from '../../context/DataProvider.jsx';
 import AddProductButton from '../AddProductButton/AddProductButton.js';
@@ -20,12 +20,23 @@ import {
   toggleProductNeedsRestock,
 } from '../../utils/inventoryActions.js';
 import {
+  buildVariantFullName,
   compareVariantLabels,
+  generateGroupId,
   matchesExactInventoryQuery,
+  normalizeProductName,
+  pickNextDistinctColor,
   syncGroupPricesBatch,
   ungroupProductsBatch,
 } from '../../utils/productVariants.js';
-import _ from 'lodash';
+
+function clonePlainObject(obj) {
+  if (!obj || typeof obj !== 'object') return {};
+  if (typeof structuredClone === 'function') {
+    try { return structuredClone(obj); } catch { /* fallback below */ }
+  }
+  try { return JSON.parse(JSON.stringify(obj)); } catch { return { ...obj }; }
+}
 
 const LOW_STOCK_MAX = 5;
 const SALES_PAGE_SIZE = 300;
@@ -73,8 +84,52 @@ function soldAtMs(ts) {
   return Number.isFinite(n) ? n : 0;
 }
 
+function extractProductImageFields(source) {
+  if (!source || typeof source !== 'object') return null;
+  const fullList = [];
+  const thumbList = [];
+
+  if (Array.isArray(source.images)) {
+    source.images.forEach((u) => { if (typeof u === 'string' && u.trim()) fullList.push(u.trim()); });
+  }
+  if (typeof source.image === 'string' && source.image.trim() && !fullList.includes(source.image.trim())) {
+    fullList.unshift(source.image.trim());
+  }
+  if (typeof source.imageUrl === 'string' && source.imageUrl.trim() && !fullList.includes(source.imageUrl.trim())) {
+    fullList.push(source.imageUrl.trim());
+  }
+  if (typeof source.photoURL === 'string' && source.photoURL.trim() && !fullList.includes(source.photoURL.trim())) {
+    fullList.push(source.photoURL.trim());
+  }
+
+  if (Array.isArray(source.thumbnailsWebp)) {
+    source.thumbnailsWebp.forEach((u) => { if (typeof u === 'string' && u.trim()) thumbList.push(u.trim()); });
+  }
+  if (Array.isArray(source.thumbnails)) {
+    source.thumbnails.forEach((u) => { if (typeof u === 'string' && u.trim() && !thumbList.includes(u.trim())) thumbList.push(u.trim()); });
+  }
+  if (typeof source.thumbnailWebp === 'string' && source.thumbnailWebp.trim() && !thumbList.includes(source.thumbnailWebp.trim())) {
+    thumbList.unshift(source.thumbnailWebp.trim());
+  }
+  if (typeof source.thumbnail === 'string' && source.thumbnail.trim() && !thumbList.includes(source.thumbnail.trim())) {
+    thumbList.unshift(source.thumbnail.trim());
+  }
+
+  const primaryFull = fullList[0] || thumbList[0] || null;
+  const primaryThumb = thumbList[0] || fullList[0] || null;
+  if (!primaryFull && !primaryThumb) return null;
+
+  return {
+    images: fullList.length > 0 ? fullList : [primaryFull],
+    thumbnailsWebp: thumbList.length > 0 ? thumbList : [primaryThumb],
+    image: primaryFull,
+    thumbnail: primaryThumb,
+    thumbnailWebp: primaryThumb,
+  };
+}
+
 function hasProductPhoto(product) {
-  return !!(product?.image || product?.thumbnail || product?.thumbnailWebp);
+  return !!extractProductImageFields(product);
 }
 
 async function fetchSalesCounts(periodDays) {
@@ -153,10 +208,6 @@ function countActiveFilters(filters) {
 function Inventory({ user }) {
   const { loading, productsMap, productGroups, productGroupsMap, inventories, brands, settings, usersMap, isOnline } = useData();
   const canQuickEditStock = Number(usersMap?.[user?.uid]?.accessLevel ?? 2) >= 2;
-  // Utility: list queued archive jobs (stored in localStorage per product)
-  const listArchiveJobsFor = (productId) => {
-    try { return JSON.parse(localStorage.getItem(`inventory:archiveJobs:${productId}`) || '[]'); } catch (e) { return []; }
-  };
 
   // Delete all files under products/{productId} except items in archive/ (best-effort)
   const deleteFilesInProductFolder = async (productId) => {
@@ -399,7 +450,7 @@ function Inventory({ user }) {
   };
 
   const handleEditClick = (productDocId) => {
-    const productData = _.cloneDeep(productsMap[productDocId] || {});
+    const productData = clonePlainObject(productsMap[productDocId] || {});
 
     // Incluir TODOS los inventarios, incluso los que tienen 0, y guardar snapshot inicial
     const initialMap = {};
@@ -448,7 +499,7 @@ function Inventory({ user }) {
       };
 
       const payload = {
-        name: String(name || '').trim(),
+        name: normalizeProductName(name),
         price: Number(price) || 0,
         cost: Number(cost) || 0,
         minQuantity: toInt(minQuantity),
@@ -458,11 +509,11 @@ function Inventory({ user }) {
         if (productData.groupId) {
           const grp = productGroupsMap?.[productData.groupId];
           payload.groupId = productData.groupId;
-          payload.groupName = grp?.groupName || productData.groupName || '';
+          payload.groupName = normalizeProductName(grp?.groupName || productData.groupName || '');
           payload.groupDisplayMode = grp?.groupDisplayMode || productData.groupDisplayMode || 'grouped';
           payload.groupSyncPrice = grp ? grp.groupSyncPrice !== false : Boolean(productData.groupSyncPrice);
           payload.priceException = Boolean(productData.priceException);
-          payload.variantLabel = String(productData.variantLabel || '').trim();
+          payload.variantLabel = normalizeProductName(productData.variantLabel || '');
           payload.variantColorHex = String(productData.variantColorHex || '').trim();
         } else {
           payload.groupId = null;
@@ -473,6 +524,106 @@ function Inventory({ user }) {
           payload.variantLabel = '';
           payload.variantColorHex = '';
         }
+      }
+
+      // Reusable image compression + Firebase Storage upload helper (edit, create, and inline versions)
+      const compressAndUploadProductImages = async (files, destProductId, onProg = () => {}) => {
+        const variants = [
+          { name: 'full_jpeg', maxDim: 1080, quality: 0.8, mime: 'image/jpeg' },
+          { name: 'thumb_webp', maxDim: 300, quality: 0.8, mime: 'image/webp' },
+        ];
+        const workerCode = `self.addEventListener('message', async (ev) => { const data = ev.data || {}; const files = data.files || []; const variants = data.variants || []; const results = []; for (const f of files) { try { const arr = f.arrayBuffer; const bitmap = await createImageBitmap(new Blob([arr], { type: f.type })); const variantsOut = []; for (const v of variants) { try { const maxDim = v.maxDim || 1080; const quality = typeof v.quality === 'number' ? v.quality : 0.8; const mime = v.mime || 'image/jpeg'; let w = bitmap.width; let h = bitmap.height; if (Math.max(w, h) > maxDim) { if (w >= h) { const scale = maxDim / w; w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale)); } else { const scale = maxDim / h; h = Math.max(1, Math.round(h * scale)); w = Math.max(1, Math.round(w * scale)); } } const oc = new OffscreenCanvas(w, h); const ctx = oc.getContext('2d'); ctx.drawImage(bitmap, 0, 0, w, h); let blob = null; if (oc.convertToBlob) { blob = await oc.convertToBlob({ type: mime, quality }); } else { blob = await (async () => { throw new Error('convertToBlob not supported in worker'); })(); } variantsOut.push({ name: v.name, blob, mime }); } catch (e) { variantsOut.push({ name: v.name, error: String(e) }); } } try { bitmap.close(); } catch(e){} results.push({ fileName: f.name, variants: variantsOut }); } catch (err) { results.push({ fileName: f.name, error: String(err) }); } } self.postMessage({ results }); });`;
+        let worker = null;
+        try {
+          const blob = new Blob([workerCode], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          worker = new Worker(url);
+        } catch (e) {
+          worker = null;
+        }
+        const filesData = await Promise.all(
+          files.map(async (f) => ({ name: f.name, type: f.type || 'application/octet-stream', arrayBuffer: await f.arrayBuffer() }))
+        );
+        let workerResults = null;
+        if (worker) {
+          worker.postMessage({ files: filesData, variants }, filesData.map((f) => f.arrayBuffer));
+          workerResults = await new Promise((res) => {
+            worker.addEventListener('message', (ev) => { res(ev.data.results); });
+            setTimeout(() => { try { worker.terminate(); } catch (e) {} res(null); }, 10000);
+          });
+          try { worker.terminate(); } catch (e) {}
+        }
+        if (!workerResults) {
+          const fallbackResults = [];
+          for (const f of files) {
+            try {
+              const imgUrl = URL.createObjectURL(f);
+              const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = imgUrl; });
+              const variantsOut = [];
+              for (const v of variants) {
+                const maxDim = v.maxDim || 1080;
+                const quality = typeof v.quality === 'number' ? v.quality : 0.8;
+                const mime = v.mime || 'image/jpeg';
+                const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+                const w = Math.max(1, Math.round(img.width * scale));
+                const h = Math.max(1, Math.round(img.height * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, w, h);
+                const blob = await new Promise((res2) => canvas.toBlob(res2, mime, quality));
+                variantsOut.push({ name: v.name, blob, mime });
+              }
+              URL.revokeObjectURL(imgUrl);
+              fallbackResults.push({ fileName: f.name, variants: variantsOut });
+            } catch (err) {
+              fallbackResults.push({ fileName: f.name, error: String(err) });
+            }
+          }
+          workerResults = fallbackResults;
+        }
+        const uploaded = { full: [], thumbsWebp: [] };
+        for (let fi = 0; fi < workerResults.length; fi++) {
+          const r = workerResults[fi];
+          if (r.error) continue;
+          const baseName = `${Date.now()}_${r.fileName.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+          const fullObj = r.variants.find((v) => v.name === 'full_jpeg');
+          const thumbWebpObj = r.variants.find((v) => v.name === 'thumb_webp');
+          if (fullObj && fullObj.blob) {
+            const fullRef = storageRef(getStorage(), `products/${destProductId}/${baseName}_full.jpg`);
+            const task = uploadBytesResumable(fullRef, fullObj.blob, { contentType: fullObj.mime || 'image/jpeg', cacheControl: 'public, max-age=31536000' });
+            await new Promise((res, rej) => {
+              task.on('state_changed', (snap) => {
+                const pct = snap.totalBytes ? (snap.bytesTransferred / snap.totalBytes) * 100 : 0;
+                onProg({ fileIndex: fi, variant: 'full', percent: pct });
+              }, (err) => rej(err), async () => { try { uploaded.full.push(await getDownloadURL(fullRef)); res(); } catch (e) { rej(e); } });
+            });
+          }
+          if (thumbWebpObj && thumbWebpObj.blob) {
+            const tref = storageRef(getStorage(), `products/${destProductId}/${baseName}_thumb.webp`);
+            const task = uploadBytesResumable(tref, thumbWebpObj.blob, { contentType: thumbWebpObj.mime || 'image/webp', cacheControl: 'public, max-age=31536000' });
+            await new Promise((res, rej) => {
+              task.on('state_changed', (snap) => {
+                const pct = snap.totalBytes ? (snap.bytesTransferred / snap.totalBytes) * 100 : 0;
+                onProg({ fileIndex: fi, variant: 'thumb_webp', percent: pct });
+              }, (err) => rej(err), async () => { try { uploaded.thumbsWebp.push(await getDownloadURL(tref)); res(); } catch (e) { rej(e); } });
+            });
+          }
+        }
+        return uploaded;
+      };
+
+      let savedParentDocId = docId !== undefined && docId !== null ? String(docId) : null;
+      let parentImageFields = null;
+      if (savedParentDocId) {
+        parentImageFields =
+          extractProductImageFields(productsMap[savedParentDocId]) ||
+          extractProductImageFields(productToEdit) ||
+          extractProductImageFields(productData.existingImageFallback) ||
+          null;
+      } else if (productData.existingImageFallback) {
+        parentImageFields = extractProductImageFields(productData.existingImageFallback);
       }
 
       // Use strict null/undefined check to decide edit vs create (avoids falsy pitfalls)
@@ -616,169 +767,38 @@ function Inventory({ user }) {
         // then update product doc with image URLs (thumbnail + full) and cache-control metadata
         if (imageFiles && imageFiles.length > 0) {
           try {
-            const storage = getStorage();
             const prevFull = productToEdit?.images || [];
             const prevThumbs = productToEdit?.thumbnailsWebp || [];
 
-            // helper: compress using a Web Worker (with fallback) and upload with resumable tasks
-            const compressAndUpload = async (files, destProductId, progressCb = () => { }) => {
-              // prepare variants: full jpeg, thumb jpeg, thumb webp
-              const variants = [
-                { name: 'full_jpeg', maxDim: 1080, quality: 0.8, mime: 'image/jpeg' },
-                { name: 'thumb_webp', maxDim: 300, quality: 0.8, mime: 'image/webp' }
-              ];
-
-              // create worker from inline code (safer for bundlers)
-              const workerCode = `self.addEventListener('message', async (ev) => { const data = ev.data || {}; const files = data.files || []; const variants = data.variants || []; const results = []; for (const f of files) { try { const arr = f.arrayBuffer; const bitmap = await createImageBitmap(new Blob([arr], { type: f.type })); const variantsOut = []; for (const v of variants) { try { const maxDim = v.maxDim || 1080; const quality = typeof v.quality === 'number' ? v.quality : 0.8; const mime = v.mime || 'image/jpeg'; let w = bitmap.width; let h = bitmap.height; if (Math.max(w, h) > maxDim) { if (w >= h) { const scale = maxDim / w; w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale)); } else { const scale = maxDim / h; h = Math.max(1, Math.round(h * scale)); w = Math.max(1, Math.round(w * scale)); } } const oc = new OffscreenCanvas(w, h); const ctx = oc.getContext('2d'); ctx.drawImage(bitmap, 0, 0, w, h); let blob = null; if (oc.convertToBlob) { blob = await oc.convertToBlob({ type: mime, quality }); } else { // fallback error
-              // worker fallback string continues
-              blob = await (async () => { throw new Error('convertToBlob not supported in worker'); })(); }
-              variantsOut.push({ name: v.name, blob, mime }); } catch (e) { variantsOut.push({ name: v.name, error: String(e) }); } } try { bitmap.close(); } catch(e){} results.push({ fileName: f.name, variants: variantsOut }); } catch (err) { results.push({ fileName: f.name, error: String(err) }); } } self.postMessage({ results }); });`;
-
-              let worker = null;
-              try {
-                const blob = new Blob([workerCode], { type: 'application/javascript' });
-                const url = URL.createObjectURL(blob);
-                worker = new Worker(url);
-              } catch (e) {
-                worker = null;
-              }
-
-              // prepare files as arrayBuffers
-              const filesData = await Promise.all(files.map(async (f) => ({ name: f.name, type: f.type || 'application/octet-stream', arrayBuffer: await f.arrayBuffer() })));
-
-              let workerResults = null;
-              if (worker) {
-                worker.postMessage({ files: filesData, variants }, filesData.map(f => f.arrayBuffer));
-                workerResults = await new Promise((res) => {
-                  worker.addEventListener('message', (ev) => { res(ev.data.results); });
-                  // fallback timeout: if worker doesn't respond within 10s, terminate and fallback
-                  setTimeout(() => { try { worker.terminate(); } catch (e) { }; res(null); }, 10000);
-                });
-                try { worker.terminate(); } catch (e) { }
-              }
-
-              // If worker failed, fallback to main-thread canvas-based compression
-              if (!workerResults) {
-                const fallbackResults = [];
-                for (const f of files) {
-                  try {
-                    const imgUrl = URL.createObjectURL(f);
-                    const img = await new Promise((res, rej) => {
-                      const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = imgUrl;
-                    });
-                    const variantsOut = [];
-                    for (const v of variants) {
-                      const maxDim = v.maxDim || 1080;
-                      const quality = typeof v.quality === 'number' ? v.quality : 0.8;
-                      const mime = v.mime || 'image/jpeg';
-                      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-                      const w = Math.max(1, Math.round(img.width * scale));
-                      const h = Math.max(1, Math.round(img.height * scale));
-                      const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0, w, h);
-                      const blob = await new Promise((res2) => canvas.toBlob(res2, mime, quality));
-                      variantsOut.push({ name: v.name, blob, mime });
-                    }
-                    URL.revokeObjectURL(imgUrl);
-                    fallbackResults.push({ fileName: f.name, variants: variantsOut });
-                  } catch (err) {
-                    fallbackResults.push({ fileName: f.name, error: String(err) });
-                  }
-                }
-                workerResults = fallbackResults;
-              }
-
-              // upload each variant
-              const uploaded = { full: [], thumbsWebp: [] };
-              for (let fi = 0; fi < workerResults.length; fi++) {
-                const r = workerResults[fi];
-                if (r.error) continue;
-                const baseName = `${Date.now()}_${r.fileName.replace(/[^a-zA-Z0-9.\-]/g, '_')}`;
-                // find corresponding blobs
-                const fullObj = r.variants.find(v => v.name === 'full_jpeg');
-                const thumbWebpObj = r.variants.find(v => v.name === 'thumb_webp');
-
-                // upload full jpeg
-                if (fullObj && fullObj.blob) {
-                  const fullName = `${baseName}_full.jpg`;
-                  const fullRef = storageRef(getStorage(), `products/${destProductId}/${fullName}`);
-                  const metadata = { contentType: fullObj.mime || 'image/jpeg', cacheControl: 'public, max-age=31536000' };
-                  const task = uploadBytesResumable(fullRef, fullObj.blob, metadata);
-                  await new Promise((res, rej) => {
-                    task.on('state_changed', (snap) => {
-                      const pct = snap.totalBytes ? (snap.bytesTransferred / snap.totalBytes) * 100 : 0;
-                      progressCb({ fileIndex: fi, variant: 'full', percent: pct });
-                    }, (err) => rej(err), async () => { try { const url = await getDownloadURL(fullRef); uploaded.full.push(url); res(); } catch (e) { rej(e); } });
-                  });
-                }
-
-                // upload thumb webp
-                if (thumbWebpObj && thumbWebpObj.blob) {
-                  const tname = `${baseName}_thumb.webp`;
-                  const tref = storageRef(getStorage(), `products/${destProductId}/${tname}`);
-                  const metadata = { contentType: thumbWebpObj.mime || 'image/webp', cacheControl: 'public, max-age=31536000' };
-                  const task = uploadBytesResumable(tref, thumbWebpObj.blob, metadata);
-                  await new Promise((res, rej) => {
-                    task.on('state_changed', (snap) => {
-                      const pct = snap.totalBytes ? (snap.bytesTransferred / snap.totalBytes) * 100 : 0;
-                      progressCb({ fileIndex: fi, variant: 'thumb_webp', percent: pct });
-                    }, (err) => rej(err), async () => { try { const url = await getDownloadURL(tref); uploaded.thumbsWebp.push(url); res(); } catch (e) { rej(e); } });
-                  });
-                }
-              }
-
-              return uploaded;
-            };
-
-            // Remove existing files under this product folder (except archive/) to avoid stale names
             try { await deleteFilesInProductFolder(docId); } catch (e) { /* ignore */ }
-            // run compression+upload
-            const uploaded = await compressAndUpload(imageFiles, docId, progressCb);
+            const uploaded = await compressAndUploadProductImages(imageFiles, docId, progressCb);
+            const nextUploadedFields = extractProductImageFields({
+              images: uploaded.full,
+              thumbnailsWebp: uploaded.thumbsWebp,
+              image: uploaded.full[0] || null,
+              thumbnail: uploaded.thumbsWebp[0] || null,
+              thumbnailWebp: uploaded.thumbsWebp[0] || null,
+            });
+            if (nextUploadedFields) {
+              parentImageFields = nextUploadedFields;
+              await setDoc(doc(db, 'products', docId), { ...parentImageFields, updatedAt: serverTimestamp() }, { merge: true });
+            }
 
-            // Persist image urls: full images and WebP thumbnails. Use webp thumbnail as primary thumbnail.
-            await setDoc(doc(db, 'products', docId), { images: uploaded.full, thumbnailsWebp: uploaded.thumbsWebp, image: uploaded.full[0] || null, thumbnail: uploaded.thumbsWebp[0] || null, thumbnailWebp: uploaded.thumbsWebp[0] || null, updatedAt: serverTimestamp() }, { merge: true });
-
-            // Attempt to archive previous files from Storage (best-effort): copy them to products/{docId}/archive/{filename} and then delete original
             try {
-              const storage = getStorage();
-              const archiveAndDelete = async (url) => {
+              const jobs = [];
+              for (const u of prevFull || []) jobs.push({ url: u });
+              for (const u of prevThumbs || []) jobs.push({ url: u });
+              for (const j of jobs) {
                 try {
-                  // Client-side archiving via fetch can trigger CORS issues and 404s
-                  // (and also is fragile). Instead, queue this URL for server-side
-                  // archival. Persist a simple job list in localStorage so an admin
-                  // process or Cloud Function can process it later.
-                  const key = `inventory:archiveJobs:${docId}`;
-                  const cur = JSON.parse(localStorage.getItem(key) || '[]');
-                  cur.push({ url, createdAt: Date.now() });
-                  localStorage.setItem(key, JSON.stringify(cur));
-                  // Do NOT attempt fetch or delete from the browser to avoid CORS/404.
-                  return;
+                  await addDoc(collection(db, 'archiveJobs'), { productId: docId, url: j.url, status: 'pending', createdAt: serverTimestamp() });
                 } catch (e) {
-                  // best-effort: ignore
-                }
-              };
-
-              // Persist archive jobs to Firestore so a server-side worker (Cloud Function)
-              // can safely copy objects into products/{docId}/archive/ and then delete originals.
-              // This avoids fragile client-side fetch/delete due to CORS and 404s.
-              try {
-                const jobs = [];
-                for (const u of prevFull || []) jobs.push({ url: u });
-                for (const u of prevThumbs || []) jobs.push({ url: u });
-                for (const j of jobs) {
                   try {
-                    await addDoc(collection(db, 'archiveJobs'), { productId: docId, url: j.url, status: 'pending', createdAt: serverTimestamp() });
-                  } catch (e) {
-                    // fallback: if Firestore write fails, attempt to queue in localStorage as a last resort
-                    try {
-                      const key = `inventory:archiveJobs:${docId}`;
-                      const cur = JSON.parse(localStorage.getItem(key) || '[]');
-                      cur.push({ url: j.url, createdAt: Date.now() });
-                      localStorage.setItem(key, JSON.stringify(cur));
-                    } catch (er) { }
-                  }
+                    const key = `inventory:archiveJobs:${docId}`;
+                    const cur = JSON.parse(localStorage.getItem(key) || '[]');
+                    cur.push({ url: j.url, createdAt: Date.now() });
+                    localStorage.setItem(key, JSON.stringify(cur));
+                  } catch (er) { }
                 }
-              } catch (e) {
-                // ignore
               }
             } catch (e) { /* ignore */ }
           } catch (e) {
@@ -807,6 +827,7 @@ function Inventory({ user }) {
         // 2. Crear el nuevo producto con el ID del contador
         const initialTotalStock = (targetInvs || []).reduce((acc, iq) => acc + toInt(iq.quantity), 0);
         const newProductRef = doc(db, 'products', String(newProductId));
+        savedParentDocId = newProductRef.id;
         await setDoc(newProductRef, {
           ...payload,
           id: newProductId,
@@ -845,65 +866,185 @@ function Inventory({ user }) {
           createdAt: serverTimestamp(),
         });
         await batch.commit();
-        // If there are images selected, compress & upload them, then update product doc with image URLs
+
         if (imageFiles && imageFiles.length > 0) {
           try {
-            // remove any existing files under the new product folder (if any)
             try { await deleteFilesInProductFolder(newProductRef.id); } catch (e) { /* ignore */ }
-            // reuse compression+upload helper used in edit path
-            const uploaded = await (async () => {
-              const progressNoop = () => { };
-              // inline compressAndUpload same as above
-              const variants = [
-                { name: 'full_jpeg', maxDim: 1080, quality: 0.8, mime: 'image/jpeg' },
-                { name: 'thumb_webp', maxDim: 300, quality: 0.8, mime: 'image/webp' }
-              ];
-              // For brevity reuse the same inline worker approach as edit branch
-              const workerCode = `self.addEventListener('message', async (ev) => { const data = ev.data || {}; const files = data.files || []; const variants = data.variants || []; const results = []; for (const f of files) { try { const arr = f.arrayBuffer; const bitmap = await createImageBitmap(new Blob([arr], { type: f.type })); const variantsOut = []; for (const v of variants) { try { const maxDim = v.maxDim || 1080; const quality = typeof v.quality === 'number' ? v.quality : 0.8; const mime = v.mime || 'image/jpeg'; let w = bitmap.width; let h = bitmap.height; if (Math.max(w, h) > maxDim) { if (w >= h) { const scale = maxDim / w; w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale)); } else { const scale = maxDim / h; h = Math.max(1, Math.round(h * scale)); w = Math.max(1, Math.round(w * scale)); } } const oc = new OffscreenCanvas(w, h); const ctx = oc.getContext('2d'); ctx.drawImage(bitmap, 0, 0, w, h); let blob = null; if (oc.convertToBlob) { blob = await oc.convertToBlob({ type: mime, quality }); } else { blob = await (async () => { throw new Error('convertToBlob not supported in worker'); })(); } variantsOut.push({ name: v.name, blob, mime }); } catch (e) { variantsOut.push({ name: v.name, error: String(e) }); } } try { bitmap.close(); } catch(e){} results.push({ fileName: f.name, variants: variantsOut }); } catch (err) { results.push({ fileName: f.name, error: String(err) }); } } self.postMessage({ results }); });`;
-              let worker = null;
-              try { const blob = new Blob([workerCode], { type: 'application/javascript' }); const url = URL.createObjectURL(blob); worker = new Worker(url); } catch (e) { worker = null; }
-              const filesData = await Promise.all(imageFiles.map(async (f) => ({ name: f.name, type: f.type || 'application/octet-stream', arrayBuffer: await f.arrayBuffer() })));
-              let workerResults = null;
-              if (worker) {
-                worker.postMessage({ files: filesData, variants }, filesData.map(f => f.arrayBuffer));
-                workerResults = await new Promise((res) => { worker.addEventListener('message', (ev) => { res(ev.data.results); }); setTimeout(() => { try { worker.terminate(); } catch (e) { }; res(null); }, 10000); });
-                try { worker.terminate(); } catch (e) { }
-              }
-              if (!workerResults) {
-                const fallbackResults = [];
-                for (const f of imageFiles) {
-                  try {
-                    const imgUrl = URL.createObjectURL(f);
-                    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = imgUrl; });
-                    const variantsOut = [];
-                    for (const v of variants) {
-                      const maxDim = v.maxDim || 1080; const quality = typeof v.quality === 'number' ? v.quality : 0.8; const mime = v.mime || 'image/jpeg'; const scale = Math.min(1, maxDim / Math.max(img.width, img.height)); const w = Math.max(1, Math.round(img.width * scale)); const h = Math.max(1, Math.round(img.height * scale)); const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h; const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0, w, h); const blob = await new Promise((res2) => canvas.toBlob(res2, mime, quality)); variantsOut.push({ name: v.name, blob, mime });
-                    }
-                    URL.revokeObjectURL(imgUrl);
-                    fallbackResults.push({ fileName: f.name, variants: variantsOut });
-                  } catch (err) { fallbackResults.push({ fileName: f.name, error: String(err) }); }
-                }
-                workerResults = fallbackResults;
-              }
-              // upload
-              const uploaded = { full: [], thumbsWebp: [] };
-              for (let fi = 0; fi < workerResults.length; fi++) {
-                const r = workerResults[fi]; if (r.error) continue; const baseName = `${Date.now()}_${r.fileName.replace(/[^a-zA-Z0-9.\-]/g, '_')}`; const fullObj = r.variants.find(v => v.name === 'full_jpeg'); const thumbWebpObj = r.variants.find(v => v.name === 'thumb_webp');
-                if (fullObj && fullObj.blob) { const fullName = `${baseName}_full.jpg`; const fullRef = storageRef(getStorage(), `products/${newProductRef.id}/${fullName}`); const metadata = { contentType: fullObj.mime || 'image/jpeg', cacheControl: 'public, max-age=31536000' }; const task = uploadBytesResumable(fullRef, fullObj.blob, metadata); await new Promise((res, rej) => { task.on('state_changed', (snap) => { const pct = snap.totalBytes ? (snap.bytesTransferred / snap.totalBytes) * 100 : 0; progressNoop({ fileIndex: fi, variant: 'full', percent: pct }); }, (err) => rej(err), async () => { try { const url = await getDownloadURL(fullRef); uploaded.full.push(url); res(); } catch (e) { rej(e); } }); }); }
-                if (thumbWebpObj && thumbWebpObj.blob) { const tname = `${baseName}_thumb.webp`; const tref = storageRef(getStorage(), `products/${newProductRef.id}/${tname}`); const metadata = { contentType: thumbWebpObj.mime || 'image/webp', cacheControl: 'public, max-age=31536000' }; const task = uploadBytesResumable(tref, thumbWebpObj.blob, metadata); await new Promise((res, rej) => { task.on('state_changed', (snap) => { const pct = snap.totalBytes ? (snap.bytesTransferred / snap.totalBytes) * 100 : 0; progressNoop({ fileIndex: fi, variant: 'thumb_webp', percent: pct }); }, (err) => rej(err), async () => { try { const url = await getDownloadURL(tref); uploaded.thumbsWebp.push(url); res(); } catch (e) { rej(e); } }); }); }
-              }
-              return uploaded;
-            })();
-            await setDoc(doc(db, 'products', newProductRef.id), { images: uploaded.full, thumbnailsWebp: uploaded.thumbsWebp, image: uploaded.full[0] || null, thumbnail: uploaded.thumbsWebp[0] || null, thumbnailWebp: uploaded.thumbsWebp[0] || null, updatedAt: serverTimestamp() }, { merge: true });
+            const uploaded = await compressAndUploadProductImages(imageFiles, newProductRef.id, progressCb);
+            const nextUploadedFields = extractProductImageFields({
+              images: uploaded.full,
+              thumbnailsWebp: uploaded.thumbsWebp,
+              image: uploaded.full[0] || null,
+              thumbnail: uploaded.thumbsWebp[0] || null,
+              thumbnailWebp: uploaded.thumbsWebp[0] || null,
+            });
+            if (nextUploadedFields) {
+              parentImageFields = nextUploadedFields;
+              await setDoc(doc(db, 'products', newProductRef.id), { ...parentImageFields, updatedAt: serverTimestamp() }, { merge: true });
+            }
           } catch (e) {
             console.error('Error uploading product images:', e);
           }
         }
       }
 
+      // === CREAR VERSIONES INLINE COMO PRODUCTOS INDEPENDIENTES EN INVENTARIO ===
+      const inlineVersions = Array.isArray(productData.inlineVersions) ? productData.inlineVersions : [];
+      if (inlineVersions.length > 0 && savedParentDocId) {
+        // Safety net: if parent image wasn't found in local map yet, read directly from Firestore
+        if (!parentImageFields) {
+          try {
+            const parentSnap = await getDoc(doc(db, 'products', savedParentDocId));
+            if (parentSnap.exists()) {
+              parentImageFields = extractProductImageFields(parentSnap.data());
+            }
+          } catch { /* ignore */ }
+        }
+
+        const cfg = productData.inlineGroupConfig || {};
+        const targetGroupId = payload.groupId || generateGroupId();
+        const targetGroupName = normalizeProductName(payload.groupName || cfg.groupName || payload.name || '');
+        const targetDisplayMode = (payload.groupDisplayMode || cfg.displayMode) === 'separate' ? 'separate' : 'carousel';
+
+        // If parent product wasn't grouped yet, promote it into this group cleanly
+        if (!payload.groupId) {
+          const origLabel = normalizeProductName(cfg.originalLabel || 'ORIGINAL') || 'ORIGINAL';
+          const origColor = cfg.originalColorHex || pickNextDistinctColor([]);
+          const origFullName = buildVariantFullName(targetGroupName, origLabel);
+          await setDoc(
+            doc(db, 'products', savedParentDocId),
+            {
+              name: origFullName,
+              groupId: targetGroupId,
+              groupName: targetGroupName,
+              groupDisplayMode: targetDisplayMode,
+              groupSyncPrice: true,
+              priceException: false,
+              variantLabel: origLabel,
+              variantColorHex: origColor,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+
+        // Reserve sequential numeric IDs for all new versions in ONE atomic transaction
+        const statsRef = doc(db, 'stats', 'productCounter');
+        const firstVerId = await runTransaction(db, async (tx) => {
+          const statsSnap = await tx.get(statsRef);
+          if (!statsSnap.exists()) {
+            throw new Error("El contador de productos ('stats/productCounter') no existe.");
+          }
+          const currentNum = Number(statsSnap.data().productNumber) || 0;
+          tx.update(statsRef, { productNumber: currentNum + inlineVersions.length });
+          return currentNum + 1;
+        });
+
+        const verBatch = writeBatch(db);
+        const versionImageTasks = [];
+
+        for (let i = 0; i < inlineVersions.length; i++) {
+          const ver = inlineVersions[i];
+          const verNumId = firstVerId + i;
+          const verDocId = String(verNumId);
+          const verName = buildVariantFullName(targetGroupName, ver.label);
+          const verPrice = Number.isFinite(Number(ver.price)) ? Number(ver.price) : payload.price;
+          const verCost = Number.isFinite(Number(ver.cost)) ? Number(ver.cost) : payload.cost;
+          const verInvs = Array.isArray(ver.inventories) ? ver.inventories : [];
+          const verTotalStock = verInvs.reduce((acc, iq) => acc + toInt(iq.quantity), 0);
+
+          const verDocPayload = {
+            id: verNumId,
+            name: verName,
+            price: verPrice,
+            cost: verCost,
+            minQuantity: payload.minQuantity ?? 0,
+            brandId: payload.brandId || null,
+            groupId: targetGroupId,
+            groupName: targetGroupName,
+            groupDisplayMode: targetDisplayMode,
+            groupSyncPrice: true,
+            priceException: Boolean(ver.hasCustomPrice),
+            variantLabel: normalizeProductName(ver.label || ''),
+            variantColorHex: ver.colorHex || '',
+            ...(parentImageFields && !ver.imageFile ? parentImageFields : {}),
+            outOfStockSince: verTotalStock <= 0 ? serverTimestamp() : null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+
+          verBatch.set(doc(db, 'products', verDocId), verDocPayload);
+
+          const verStockDiffs = [];
+          for (const iq of verInvs) {
+            const q = toInt(iq.quantity);
+            if (q > 0) {
+              const invName = inventories.find((inv) => inv.id === iq.inventoryId)?.name || iq.inventoryId;
+              verStockDiffs.push({ inventoryId: iq.inventoryId, inventoryName: invName, before: 0, after: q });
+              verBatch.update(doc(db, 'inventories', iq.inventoryId), {
+                [`products.${verDocId}`]: { quantity: q },
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+
+          const verHistId = `inv_create_${verDocId}_${Date.now()}_${i}`;
+          verBatch.set(doc(db, 'history', 'main', 'inventoryEdits', verHistId), {
+            id: verHistId,
+            type: 'product_create',
+            productId: verDocId,
+            productName: verName,
+            changes: {
+              name: { before: null, after: verName },
+              price: { before: null, after: verPrice },
+              cost: { before: null, after: verCost },
+              ...(verStockDiffs.length ? { stock: verStockDiffs } : {}),
+            },
+            payload: verDocPayload,
+            userId: user?.uid || null,
+            createdAt: serverTimestamp(),
+          });
+
+          if (ver.imageFile) {
+            versionImageTasks.push({ verDocId, file: ver.imageFile });
+          }
+        }
+
+        await verBatch.commit();
+
+        // Upload custom version photos (for versions that didn't reuse parent's image)
+        for (const task of versionImageTasks) {
+          try {
+            const uploaded = await compressAndUploadProductImages([task.file], task.verDocId);
+            await setDoc(
+              doc(db, 'products', task.verDocId),
+              {
+                images: uploaded.full,
+                thumbnailsWebp: uploaded.thumbsWebp,
+                image: uploaded.full[0] || null,
+                thumbnail: uploaded.thumbsWebp[0] || null,
+                thumbnailWebp: uploaded.thumbsWebp[0] || null,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          } catch (verImgErr) {
+            console.error(`Error uploading image for version ${task.verDocId}:`, verImgErr);
+          }
+        }
+      }
+
       // Listeners globales actualizarán la UI
       savedOk = true;
-      try { showNotification('Producto guardado con éxito.', 'success', 5000); } catch (e) { }
+      try {
+        showNotification(
+          inlineVersions.length > 0
+            ? `Producto guardado con ${inlineVersions.length} versión${inlineVersions.length === 1 ? '' : 'es'} nueva${inlineVersions.length === 1 ? '' : 's'} en inventario.`
+            : 'Producto guardado con éxito.',
+          'success',
+          5000
+        );
+      } catch (e) { }
     } catch (err) {
       console.error('Error guardando producto:', err);
       showNotification(err?.message || 'No se pudo guardar el producto. Tus cambios siguen abiertos.', 'error', 6000);
@@ -1020,20 +1161,37 @@ function Inventory({ user }) {
     }
   };
 
-  const totalInventory = {
-    id: 'total',
-    name: 'Total',
-    products: inventories.reduce((acc, inv) => {
-      for (const productDocId in (inv.products || {})) {
-        const q = Number(inv.products[productDocId]?.quantity) || 0;
-        acc[productDocId] = { quantity: (acc[productDocId]?.quantity || 0) + q };
-      }
-      return acc;
-    }, {})
-  };
+  const sortedInventories = useMemo(
+    () => [...inventories].sort((a, b) => a.id.localeCompare(b.id)),
+    [inventories]
+  );
 
-  const displayInventories = [totalInventory, ...[...inventories].sort((a, b) => a.id.localeCompare(b.id))];
-  const selectedInventory = displayInventories.find(inv => inv.id === selectedInventoryId);
+  const brandsById = useMemo(() => {
+    const map = new Map();
+    for (const b of brands || []) map.set(b.id, b);
+    return map;
+  }, [brands]);
+
+  const totalInventory = useMemo(() => {
+    const productsAgg = Object.create(null);
+    for (const inv of inventories) {
+      const invProds = inv.products || {};
+      for (const productDocId in invProds) {
+        const q = Number(invProds[productDocId]?.quantity) || 0;
+        productsAgg[productDocId] = { quantity: (productsAgg[productDocId]?.quantity || 0) + q };
+      }
+    }
+    return { id: 'total', name: 'Total', products: productsAgg };
+  }, [inventories]);
+
+  const displayInventories = useMemo(
+    () => [totalInventory, ...sortedInventories],
+    [totalInventory, sortedInventories]
+  );
+  const selectedInventory = useMemo(
+    () => displayInventories.find(inv => inv.id === selectedInventoryId),
+    [displayInventories, selectedInventoryId]
+  );
 
   // Prepare products array for searcher (include docId)
   const productsArray = React.useMemo(() => {
@@ -1041,7 +1199,7 @@ function Inventory({ user }) {
   }, [productsMap]);
 
   // createSearcher pre-processes items for fuzzy search; rebuild when productsArray changes
-  const productSearcher = React.useMemo(() => createSearcher(productsArray || [], { keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'], nameKey: 'name', maxResults: 2000, minScore: 8 }), [productsArray]);
+  const productSearcher = React.useMemo(() => createSearcher(productsArray || [], { keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'], nameKey: 'name', maxResults: 2000, minScore: 22 }), [productsArray]);
 
   const filteredAndSortedKeys = React.useMemo(() => {
     const stockQty = (docId) => Number(selectedInventory?.products?.[docId]?.quantity) || 0;
@@ -1070,7 +1228,7 @@ function Inventory({ user }) {
         );
       } else {
         try {
-          const results = productSearcher.search(term, { maxResults: 2000, minScore: 6 });
+          const results = productSearcher.search(term, { maxResults: 2000, minScore: 22 });
           const seen = new Set();
           keys = [];
           for (const r of results) {
@@ -1778,8 +1936,8 @@ function Inventory({ user }) {
                         const inventoryProductData = selectedInventory?.products?.[productDocId];
                         const quantity = Number(inventoryProductData?.quantity) || 0;
                         const lowStock = quantity > 0 && quantity <= 3;
-                        const brand = brands.find(b => b.id === productInfo?.brandId);
-                        const hasImage = hasProductPhoto(productInfo);
+                        const brand = productInfo?.brandId ? brandsById.get(productInfo.brandId) : null;
+                        const imgFields = extractProductImageFields(productInfo);
                         const priceLabel = productInfo?.price != null ? `$${Number(productInfo.price).toFixed(2)}` : 'N/A';
                         const isRestock = productInfo?.needsRestock === true;
                         const isSelected = selectMode && selectedIds.has(productDocId);
@@ -1842,20 +2000,24 @@ function Inventory({ user }) {
                               ))}
 
                               <div className="lps-thumb">
-                                {hasImage ? (
-                                  <img
-                                    src={productInfo.thumbnail || productInfo.image}
-                                    srcSet={(productInfo.thumbnail ? productInfo.thumbnail + ' 300w, ' : '') + (productInfo.image ? productInfo.image + ' 1080w' : '')}
-                                    sizes="(max-width:600px) 120px, 54px"
-                                    width={54}
-                                    height={54}
-                                    alt={productInfo?.name || ''}
-                                    loading="lazy"
-                                    style={{ cursor: 'zoom-in' }}
-                                    onClick={(e) => { e.stopPropagation(); setViewerSrc(productInfo.image || productInfo.thumbnail); setViewerOpen(true); }}
-                                    onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}
-                                  />
-                                ) : (
+                                {imgFields ? (() => {
+                                  const thumbUrl = imgFields.thumbnailWebp || imgFields.thumbnail || imgFields.image;
+                                  const fullUrl = imgFields.image || thumbUrl;
+                                  return (
+                                    <img
+                                      src={thumbUrl}
+                                      srcSet={(thumbUrl ? thumbUrl + ' 300w, ' : '') + (fullUrl ? fullUrl + ' 1080w' : '')}
+                                      sizes="(max-width:600px) 120px, 54px"
+                                      width={54}
+                                      height={54}
+                                      alt={productInfo?.name || ''}
+                                      loading="lazy"
+                                      style={{ cursor: 'zoom-in' }}
+                                      onClick={(e) => { e.stopPropagation(); setViewerSrc(fullUrl); setViewerOpen(true); }}
+                                      onError={(e) => { e.currentTarget.style.visibility = 'hidden'; }}
+                                    />
+                                  );
+                                })() : (
                                   <span className="lps-thumb-ph" aria-hidden="true">?</span>
                                 )}
                               </div>
@@ -1950,7 +2112,7 @@ function Inventory({ user }) {
         onClose={handleCloseModal}
         onAddProduct={handleAddProduct}
         onDeleteProduct={handleDeleteProduct}
-        inventories={[...inventories].sort((a, b) => a.id.localeCompare(b.id))}
+        inventories={sortedInventories}
         brands={brands}
         loading={isUpdating}
         onCreateInventory={handleCreateInventory}

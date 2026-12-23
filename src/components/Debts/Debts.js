@@ -22,6 +22,7 @@ import {
   to4,
   undoDebtPaymentInFirestore,
 } from '../../utils/debts.js';
+import { normalizeProductName } from '../../utils/productVariants.js';
 import './Debts.css';
 
 const STATUS_FILTERS = [
@@ -480,7 +481,7 @@ function Debts({ user }) {
     const live = debt.live;
     const itemsText = debt.isManualDebt
       ? (debt.manualDescription || 'Cuenta pendiente')
-      : (debt.items || []).map((it) => `• ${it.quantity}× ${it.name}`).join('\n');
+      : (debt.items || []).map((it) => `• ${it.quantity}× ${normalizeProductName(it.name)}`).join('\n');
 
     const text = [
       `Hola ${debt.customerName}, te comparto el detalle actualizado de tu cuenta:`,
@@ -739,7 +740,7 @@ function Debts({ user }) {
                               <tbody>
                                 {(debt.items || []).map((it, idx) => (
                                   <tr key={it.productDocId || idx}>
-                                    <td>{it.name}</td>
+                                    <td>{normalizeProductName(it.name)}</td>
                                     <td>{it.quantity}</td>
                                     <td>{formatUSD(it.unitPriceUsdAdjusted ?? it.unitPriceUSD)}</td>
                                     <td>{formatBs(it.subtotalBs)}</td>

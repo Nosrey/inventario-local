@@ -3,6 +3,7 @@ import '../../Cashier/ProductSearchModal/ProductSearchModal.css';
 import './ProductSearchModalBuys.css';
 import QtyButton from '../../UI/QtyButton';
 import { createSearcher } from '../../../utils/smartSearch';
+import { normalizeProductName } from '../../../utils/productVariants';
 
 function ProductSearchModalBuys({
   isOpen,
@@ -122,14 +123,14 @@ function ProductSearchModalBuys({
   }, [productsWithStock]);
 
   const searcher = useMemo(
-    () => createSearcher(allProducts || [], { keys: ['name', 'id', 'docId'], nameKey: 'name', maxResults: 800, minScore: 8 }),
+    () => createSearcher(allProducts || [], { keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'], nameKey: 'name', maxResults: 800, minScore: 22 }),
     [allProducts]
   );
 
   const filtered = useMemo(() => {
     if (!search.trim()) return productsWithStock;
     try {
-      const results = searcher.search(search, { maxResults: 800, minScore: 6 });
+      const results = searcher.search(search, { maxResults: 800, minScore: 22 });
       return results.map(r => stockByDocId.get(r.item.docId || r.item.id) || r.item);
     } catch (e) {
       const q = search.toLowerCase();
@@ -198,7 +199,7 @@ function ProductSearchModalBuys({
       const key = product.docId || product.id;
       const productChanges = {
         docId: key,
-        name: editName.trim(),
+        name: normalizeProductName(editName),
         cost: Number(editCost),
         price: Number(editPrice),
         brandId: editBrandId || null,

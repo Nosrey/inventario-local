@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import './NewModalAddProductModal.css';
 import ImageViewerModal from '../ImageViewerModal/ImageViewerModal';
-import { buildVariantFullName, pickNextDistinctColor } from '../../utils/productVariants';
+import { buildVariantFullName, normalizeProductName, pickNextDistinctColor } from '../../utils/productVariants';
 
 function NewModalAddProductModal({
   isOpen,
@@ -30,8 +30,15 @@ function NewModalAddProductModal({
   const [syncPriceOnlyToGroup, setSyncPriceOnlyToGroup] = useState(false);
   const [syncCostOnlyToGroup, setSyncCostOnlyToGroup] = useState(false);
   const [variantPrompt, setVariantPrompt] = useState(null); // { groupObj, label, colorHex }
+  // Expandable inline versions creator (add standalone variant products without manual grouping)
+  const [versionsExpanded, setVersionsExpanded] = useState(false);
+  const [inlineDisplayMode, setInlineDisplayMode] = useState('carousel');
+  const [inlineGroupBaseName, setInlineGroupBaseName] = useState('');
+  const [inlineOriginalLabel, setInlineOriginalLabel] = useState('');
+  const [inlineVersions, setInlineVersions] = useState([]);
   const [inventoryQuantities, setInventoryQuantities] = useState([]);
   const [imagePreviews, setImagePreviews] = useState([]);
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [uploadProgress, setUploadProgress] = useState({}); // { fileIndex: { variant: percent } }
   const [isUploading, setIsUploading] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -47,20 +54,8 @@ function NewModalAddProductModal({
     showNotification._t = window.setTimeout(() => setNotification({ message: '', type: '' }), duration);
   };
 
-  const clearFileInputAndPreviews = () => {
-    try {
-      if (fileRef.current) {
-        fileRef.current.value = '';
-      }
-      if (cameraFileRef.current) {
-        cameraFileRef.current.value = '';
-      }
-    } catch (e) { }
-    setImagePreviews(prev => {
-      prev.forEach(p => p.url && URL.revokeObjectURL(p.url));
-      return [];
-    });
-  };
+  const inventoriesRef = useRef(inventories);
+  inventoriesRef.current = inventories;
 
   const initializedRef = useRef(false);
   const lastProductIdRef = useRef(null); // Track which product we last initialized
@@ -111,8 +106,16 @@ function NewModalAddProductModal({
       setSyncPriceOnlyToGroup(false);
       setSyncCostOnlyToGroup(false);
       setVariantPrompt(null);
+      setVersionsExpanded(false);
+      setInlineDisplayMode(productToEdit.groupDisplayMode === 'separate' ? 'separate' : 'carousel');
+      setInlineGroupBaseName(productToEdit.groupName || productToEdit.name || '');
+      setInlineOriginalLabel(productToEdit.variantLabel || '');
+      setInlineVersions((prev) => {
+        prev.forEach((v) => { if (v.imagePreviewUrl) URL.revokeObjectURL(v.imagePreviewUrl); });
+        return [];
+      });
       const savedQuantities = new Map((productToEdit.inventories || []).map(i => [i.inventoryId, i.quantity]));
-      setInventoryQuantities(inventories.map(inv => ({
+      setInventoryQuantities((inventoriesRef.current || []).map(inv => ({
         inventoryId: inv.id,
         quantity: Number(savedQuantities.get(inv.id)) || 0
       })));
@@ -130,6 +133,7 @@ function NewModalAddProductModal({
         }
       } catch (e) { /* ignore */ }
       setImagePreviews(previews);
+      setSelectedFiles([]);
       if (fileRef.current) fileRef.current.value = '';
       if (cameraFileRef.current) cameraFileRef.current.value = '';
       initializedRef.current = true; // Marca como inicializado
@@ -147,8 +151,17 @@ function NewModalAddProductModal({
       setSyncPriceOnlyToGroup(false);
       setSyncCostOnlyToGroup(false);
       setVariantPrompt(null);
-      setInventoryQuantities(inventories.map(inv => ({ inventoryId: inv.id, quantity: 0 })));
+      setVersionsExpanded(false);
+      setInlineDisplayMode('carousel');
+      setInlineGroupBaseName('');
+      setInlineOriginalLabel('');
+      setInlineVersions((prev) => {
+        prev.forEach((v) => { if (v.imagePreviewUrl) URL.revokeObjectURL(v.imagePreviewUrl); });
+        return [];
+      });
+      setInventoryQuantities((inventoriesRef.current || []).map(inv => ({ inventoryId: inv.id, quantity: 0 })));
       setImagePreviews([]);
+      setSelectedFiles([]);
       if (fileRef.current) fileRef.current.value = '';
       if (cameraFileRef.current) cameraFileRef.current.value = '';
       userModifiedQuantitiesRef.current = false;
@@ -192,6 +205,91 @@ function NewModalAddProductModal({
     });
   }, [imagePreviews]);
 
+  const addInlineVersion = () => {
+    const activeGrp = groupId ? productGroups.find((g) => g.groupId === groupId) : null;
+    const usedColors = [
+      variantColorHex,
+      ...((activeGrp?.members || []).map((m) => m.variantColorHex)),
+      ...inlineVersions.map((v) => v.colorHex),
+    ].filter(Boolean);
+    const nextColor = pickNextDistinctColor(usedColors);
+    if (!groupId && !inlineGroupBaseName.trim() && name.trim()) {
+      setInlineGroupBaseName(name.trim());
+    }
+    if (!groupId && !inlineOriginalLabel.trim()) {
+      setInlineOriginalLabel('Original');
+    }
+    setVersionsExpanded(true);
+    setInlineVersions((prev) => [
+      ...prev,
+      {
+        tempId: `ver_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        label: '',
+        colorHex: nextColor,
+        hasCustomPrice: false,
+        price: price !== '' ? String(price) : '',
+        cost: cost !== '' ? String(cost) : '',
+        imageFile: null,
+        imagePreviewUrl: '',
+        inventories: inventories.map((inv) => ({ inventoryId: inv.id, quantity: 0 })),
+      },
+    ]);
+  };
+
+  const updateInlineVersion = (tempId, patch) => {
+    setInlineVersions((prev) =>
+      prev.map((v) => (v.tempId === tempId ? { ...v, ...patch } : v))
+    );
+  };
+
+  const updateInlineVersionQty = (tempId, invId, rawVal) => {
+    const cleanQty = Math.max(0, Math.trunc(Number(rawVal) || 0));
+    setInlineVersions((prev) =>
+      prev.map((v) => {
+        if (v.tempId !== tempId) return v;
+        return {
+          ...v,
+          inventories: v.inventories.map((iq) =>
+            iq.inventoryId === invId ? { ...iq, quantity: cleanQty } : iq
+          ),
+        };
+      })
+    );
+  };
+
+  const handleInlineVersionPhoto = (tempId, file) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    setInlineVersions((prev) =>
+      prev.map((v) => {
+        if (v.tempId !== tempId) return v;
+        if (v.imagePreviewUrl) URL.revokeObjectURL(v.imagePreviewUrl);
+        return { ...v, imageFile: file, imagePreviewUrl: url };
+      })
+    );
+  };
+
+  const clearInlineVersionPhoto = (tempId) => {
+    setInlineVersions((prev) =>
+      prev.map((v) => {
+        if (v.tempId !== tempId) return v;
+        if (v.imagePreviewUrl) URL.revokeObjectURL(v.imagePreviewUrl);
+        return { ...v, imageFile: null, imagePreviewUrl: '' };
+      })
+    );
+  };
+
+  const removeInlineVersion = (tempId) => {
+    setInlineVersions((prev) =>
+      prev.filter((v) => {
+        if (v.tempId === tempId && v.imagePreviewUrl) {
+          URL.revokeObjectURL(v.imagePreviewUrl);
+        }
+        return v.tempId !== tempId;
+      })
+    );
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     // focus first input
@@ -228,13 +326,14 @@ function NewModalAddProductModal({
     if (!files.length) return;
     const otherInput = e.target === fileRef.current ? cameraFileRef.current : fileRef.current;
     if (otherInput) otherInput.value = '';
+    setSelectedFiles(files);
     const previews = files.map(f => {
       const url = URL.createObjectURL(f);
       return { name: f.name, url, viewerUrl: url, size: f.size };
     });
     // revoke previous
     setImagePreviews(prev => {
-      prev.forEach(p => p.url && URL.revokeObjectURL(p.url));
+      prev.forEach(p => { if (!p.existing && p.url && String(p.url).startsWith('blob:')) URL.revokeObjectURL(p.url); });
       return previews;
     });
   };
@@ -388,14 +487,16 @@ function NewModalAddProductModal({
 
   const handleSubmit = async (e) => {
     e?.preventDefault?.();
-    // collect selected files (if any)
-    let files = [];
-    try {
-      files = [
-        ...Array.from(fileRef.current?.files || []),
-        ...Array.from(cameraFileRef.current?.files || [])
-      ];
-    } catch (e) { files = []; }
+    // collect selected files (prefer React state so DOM input resets never drop files)
+    let files = Array.isArray(selectedFiles) && selectedFiles.length > 0 ? [...selectedFiles] : [];
+    if (files.length === 0) {
+      try {
+        files = [
+          ...Array.from(fileRef.current?.files || []),
+          ...Array.from(cameraFileRef.current?.files || [])
+        ];
+      } catch (e) { files = []; }
+    }
 
     // progress callback to update local UI
     const progressCb = (p) => {
@@ -414,12 +515,50 @@ function NewModalAddProductModal({
         showNotification('Escribe la etiqueta individual (tono o modelo) para esta variante.', 'error', 4500);
         return;
       }
+
+      // Validate inline versions (if any were added)
+      const cleanedInlineVersions = [];
+      for (let i = 0; i < inlineVersions.length; i++) {
+        const v = inlineVersions[i];
+        const cleanLbl = normalizeProductName(v.label || '');
+        if (!cleanLbl) {
+          setVersionsExpanded(true);
+          showNotification(`Escribe el nombre/tono de la versión #${i + 1} (o elimínala).`, 'error', 4500);
+          return;
+        }
+        if (v.hasCustomPrice) {
+          const vp = Number(v.price);
+          if (!Number.isFinite(vp) || vp < 0) {
+            setVersionsExpanded(true);
+            showNotification(`Revisa el precio personalizado de la versión "${cleanLbl}".`, 'error', 4500);
+            return;
+          }
+        }
+        cleanedInlineVersions.push({
+          label: cleanLbl,
+          colorHex: v.colorHex || '',
+          hasCustomPrice: Boolean(v.hasCustomPrice),
+          price: v.hasCustomPrice ? Number(v.price) : Number(price),
+          cost: v.hasCustomPrice && v.cost !== '' ? Number(v.cost) : Number(cost),
+          imageFile: v.imageFile || null,
+          inventories: (v.inventories || []).map((iq) => ({
+            inventoryId: iq.inventoryId,
+            quantity: Math.max(0, Math.trunc(Number(iq.quantity) || 0)),
+          })),
+        });
+      }
+
+      const effectiveGroupBaseName = normalizeProductName(selectedGroupObj?.groupName || inlineGroupBaseName || name);
+      const effectiveOriginalLabel = normalizeProductName(groupId ? variantLabel : inlineOriginalLabel) || 'ORIGINAL';
+      const usedForOrig = cleanedInlineVersions.map((v) => v.colorHex).filter(Boolean);
+      const effectiveOriginalColor = variantColorHex || pickNextDistinctColor(usedForOrig);
+
       setIsUploading(true);
       const priceChanged = productToEdit && Number(price) !== Number(productToEdit.price);
       const costChanged = productToEdit && Number(cost) !== Number(productToEdit.cost);
 
       // If detaching from a group, guarantee the full product name is preserved (never just "M44")
-      let finalName = String(name || '').trim();
+      let finalName = normalizeProductName(name);
       if (!groupId && productToEdit?.groupId) {
         finalName = buildVariantFullName(productToEdit.groupName, productToEdit.variantLabel || finalName);
       }
@@ -430,15 +569,34 @@ function NewModalAddProductModal({
         brandId,
         groupId: groupId || null,
         groupName: selectedGroupObj?.groupName || productToEdit?.groupName || null,
-        groupDisplayMode: selectedGroupObj?.groupDisplayMode || productToEdit?.groupDisplayMode || null,
+        groupDisplayMode: selectedGroupObj?.groupDisplayMode || productToEdit?.groupDisplayMode || inlineDisplayMode,
         groupSyncPrice: selectedGroupObj ? selectedGroupObj.groupSyncPrice !== false : true,
         priceException: Boolean(groupId && priceException),
-        variantLabel: groupId ? variantLabel.trim() : '',
+        variantLabel: groupId ? normalizeProductName(variantLabel) : '',
         variantColorHex: groupId ? variantColorHex : '',
         syncPriceOnlyToGroup: Boolean(groupId && !priceException && priceChanged && syncPriceOnlyToGroup),
         syncCostOnlyToGroup: Boolean(groupId && !priceException && costChanged && syncCostOnlyToGroup),
         inventories: inventoryQuantities.map(i => ({ inventoryId: i.inventoryId, quantity: Number(i.quantity) })),
-        imageFiles: files
+        imageFiles: files,
+        existingImageFallback: productToEdit
+          ? {
+              image: productToEdit.image || null,
+              images: productToEdit.images || null,
+              thumbnail: productToEdit.thumbnail || null,
+              thumbnailWebp: productToEdit.thumbnailWebp || null,
+              thumbnails: productToEdit.thumbnails || null,
+              thumbnailsWebp: productToEdit.thumbnailsWebp || null,
+            }
+          : null,
+        inlineVersions: cleanedInlineVersions,
+        inlineGroupConfig: cleanedInlineVersions.length > 0
+          ? {
+              groupName: effectiveGroupBaseName,
+              displayMode: inlineDisplayMode === 'separate' ? 'separate' : 'carousel',
+              originalLabel: effectiveOriginalLabel,
+              originalColorHex: effectiveOriginalColor,
+            }
+          : null,
       }, progressCb);
 
       // show success toast local to the modal (visible above modal)
@@ -629,6 +787,286 @@ function NewModalAddProductModal({
               )}
             </label>
           </div>
+
+          {/* Lista expandible de Versiones / Variantes (sin tener que crear y agrupar aparte) */}
+          {(() => {
+            const activeGroupObj = groupId ? productGroups.find((g) => g.groupId === groupId) : null;
+            const existingSiblings = activeGroupObj
+              ? (activeGroupObj.members || []).filter((m) => (m.docId || String(m.id)) !== productToEdit?.docId)
+              : [];
+            const effectiveBase = activeGroupObj?.groupName || inlineGroupBaseName.trim() || String(name || '').trim();
+            const parentThumb = imagePreviews[0]?.url || '';
+            const totalBadgeCount = existingSiblings.length + inlineVersions.length;
+
+            return (
+              <div className="nmapm-section nmapm-versions-accordion">
+                <button
+                  type="button"
+                  className={`nmapm-versions-toggle${versionsExpanded ? ' is-open' : ''}`}
+                  onClick={() => setVersionsExpanded((v) => !v)}
+                  aria-expanded={versionsExpanded}
+                >
+                  <div className="nmapm-versions-toggle-left">
+                    <span className="nmapm-label" style={{ margin: 0 }}>Versiones / Variantes</span>
+                    {totalBadgeCount > 0 && (
+                      <span className="nmapm-versions-badge">
+                        {existingSiblings.length > 0 ? `${existingSiblings.length} existentes` : ''}
+                        {existingSiblings.length > 0 && inlineVersions.length > 0 ? ' · ' : ''}
+                        {inlineVersions.length > 0 ? `+${inlineVersions.length} nueva${inlineVersions.length === 1 ? '' : 's'}` : ''}
+                      </span>
+                    )}
+                    <small className="nmapm-help" style={{ display: 'block', marginTop: 2 }}>
+                      Crea versiones (tonos, modelos, tamaños) como productos independientes en inventario sin agrupar manualmente.
+                    </small>
+                  </div>
+                  <span className="nmapm-versions-chevron" aria-hidden="true">
+                    {versionsExpanded ? '▾' : '▸'}
+                  </span>
+                </button>
+
+                {versionsExpanded && (
+                  <div className="nmapm-versions-body">
+                    {existingSiblings.length > 0 && (
+                      <div className="nmapm-existing-siblings">
+                        <span className="nmapm-label">Versiones actuales en &ldquo;{activeGroupObj.groupName}&rdquo;</span>
+                        <div className="nmapm-siblings-chips">
+                          {existingSiblings.map((sib) => (
+                            <span key={sib.docId || sib.id} className="nmapm-sibling-chip">
+                              {sib.variantColorHex && (
+                                <span
+                                  className="nmapm-sibling-dot"
+                                  style={{ backgroundColor: sib.variantColorHex }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>{sib.variantLabel || sib.name}</span>
+                              <small>${Number(sib.price || 0).toFixed(2)}</small>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Configuración del grupo cuando añadimos versiones a un producto aún no agrupado */}
+                    {!groupId && inlineVersions.length > 0 && (
+                      <div className="nmapm-inline-grp-config">
+                        <div className="nmapm-variant-grid">
+                          <label className="nmapm-field">
+                            <span className="nmapm-label">Nombre base del grupo</span>
+                            <input
+                              type="text"
+                              placeholder="Ej. Esmalte Tiffany"
+                              value={inlineGroupBaseName}
+                              onChange={(e) => setInlineGroupBaseName(e.target.value)}
+                            />
+                          </label>
+                          <label className="nmapm-field">
+                            <span className="nmapm-label">Etiqueta de este producto original</span>
+                            <input
+                              type="text"
+                              placeholder="Ej. Tono 01 / Original"
+                              value={inlineOriginalLabel}
+                              onChange={(e) => setInlineOriginalLabel(e.target.value)}
+                            />
+                          </label>
+                        </div>
+
+                        <div className="nmapm-catalog-mode-row">
+                          <span className="nmapm-label" style={{ margin: 0 }}>En catálogo público:</span>
+                          <div className="nmapm-mode-segment" role="group" aria-label="Modo de visualización en catálogo">
+                            <button
+                              type="button"
+                              className={`nmapm-mode-btn${inlineDisplayMode === 'carousel' ? ' active' : ''}`}
+                              onClick={() => setInlineDisplayMode('carousel')}
+                            >
+                              Carrusel (agrupado)
+                            </button>
+                            <button
+                              type="button"
+                              className={`nmapm-mode-btn${inlineDisplayMode === 'separate' ? ' active' : ''}`}
+                              onClick={() => setInlineDisplayMode('separate')}
+                            >
+                              Separado
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Lista de versiones nuevas por crear */}
+                    {inlineVersions.length > 0 && (
+                      <div className="nmapm-inline-versions-list">
+                        {inlineVersions.map((ver, idx) => {
+                          const verFullName = buildVariantFullName(effectiveBase, ver.label);
+                          const previewThumb = ver.imagePreviewUrl || parentThumb;
+                          return (
+                            <div key={ver.tempId} className="nmapm-ver-card">
+                              <div className="nmapm-ver-top">
+                                <input
+                                  type="color"
+                                  className="nmapm-color-input nmapm-ver-color"
+                                  value={ver.colorHex || '#ec4899'}
+                                  onChange={(e) => updateInlineVersion(ver.tempId, { colorHex: e.target.value })}
+                                  title="Color de muestra"
+                                  aria-label={`Color de versión ${idx + 1}`}
+                                />
+                                <input
+                                  type="text"
+                                  className="nmapm-ver-label-input"
+                                  placeholder={`Versión #${idx + 1} (Ej. Rojo M44, Grande...)`}
+                                  value={ver.label}
+                                  onChange={(e) => updateInlineVersion(ver.tempId, { label: e.target.value })}
+                                />
+                                <button
+                                  type="button"
+                                  className="nmapm-ver-remove"
+                                  onClick={() => removeInlineVersion(ver.tempId)}
+                                  aria-label="Quitar versión"
+                                  title="Quitar versión"
+                                >
+                                  ×
+                                </button>
+                              </div>
+
+                              {ver.label.trim() && (
+                                <div className="nmapm-ver-preview-name">
+                                  Se creará como: <strong>{verFullName}</strong>
+                                </div>
+                              )}
+
+                              <div className="nmapm-ver-photo-row">
+                                <div className="nmapm-ver-thumb">
+                                  {previewThumb ? (
+                                    <img src={previewThumb} alt={ver.label || 'Foto'} />
+                                  ) : (
+                                    <span>Sin foto</span>
+                                  )}
+                                </div>
+                                <div className="nmapm-ver-photo-meta">
+                                  <small>
+                                    {ver.imageFile
+                                      ? `Foto propia: ${ver.imageFile.name}`
+                                      : parentThumb
+                                        ? 'Usará la misma foto del producto original'
+                                        : 'Sin foto (el producto original tampoco tiene foto)'}
+                                  </small>
+                                  <div className="nmapm-ver-photo-btns">
+                                    <label className="nmapm-ver-photo-btn">
+                                      Elegir foto
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        style={{ display: 'none' }}
+                                        onChange={(e) => {
+                                          handleInlineVersionPhoto(ver.tempId, e.target.files?.[0]);
+                                          e.target.value = '';
+                                        }}
+                                      />
+                                    </label>
+                                    <label className="nmapm-ver-photo-btn">
+                                      Cámara
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        capture="environment"
+                                        style={{ display: 'none' }}
+                                        onChange={(e) => {
+                                          handleInlineVersionPhoto(ver.tempId, e.target.files?.[0]);
+                                          e.target.value = '';
+                                        }}
+                                      />
+                                    </label>
+                                    {ver.imageFile && (
+                                      <button
+                                        type="button"
+                                        className="nmapm-ver-photo-clear"
+                                        onClick={() => clearInlineVersionPhoto(ver.tempId)}
+                                      >
+                                        Usar original
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="nmapm-ver-price-row">
+                                <label className="nmapm-ver-price-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={ver.hasCustomPrice}
+                                    onChange={(e) =>
+                                      updateInlineVersion(ver.tempId, {
+                                        hasCustomPrice: e.target.checked,
+                                        price: e.target.checked ? (ver.price || String(price || '')) : String(price || ''),
+                                        cost: e.target.checked ? (ver.cost || String(cost || '')) : String(cost || ''),
+                                      })
+                                    }
+                                  />
+                                  <span>Precio diferente al original</span>
+                                </label>
+                                {!ver.hasCustomPrice ? (
+                                  <small className="nmapm-ver-price-inherit">
+                                    Heredará ${Number(price || 0).toFixed(2)}
+                                  </small>
+                                ) : (
+                                  <div className="nmapm-ver-price-inputs">
+                                    <label>
+                                      <span>Precio ($)</span>
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={ver.price}
+                                        onChange={(e) => updateInlineVersion(ver.tempId, { price: e.target.value })}
+                                      />
+                                    </label>
+                                    <label>
+                                      <span>Costo ($)</span>
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={ver.cost}
+                                        onChange={(e) => updateInlineVersion(ver.tempId, { cost: e.target.value })}
+                                      />
+                                    </label>
+                                  </div>
+                                )}
+                              </div>
+
+                              {inventories.length > 0 && (
+                                <div className="nmapm-ver-stocks">
+                                  {inventories.map((inv) => {
+                                    const entry = (ver.inventories || []).find((iq) => iq.inventoryId === inv.id);
+                                    return (
+                                      <label key={inv.id} className="nmapm-ver-stock-field">
+                                        <span>{inv.name}</span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="1"
+                                          value={entry?.quantity ?? 0}
+                                          onChange={(e) => updateInlineVersionQty(ver.tempId, inv.id, e.target.value)}
+                                        />
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <button type="button" className="nmapm-add-ver-btn" onClick={addInlineVersion}>
+                      + Añadir nueva versión
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {productGroups.length > 0 && (() => {
             const activeGroupObj = groupId ? productGroups.find((g) => g.groupId === groupId) : null;

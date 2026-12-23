@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useData } from '../../context/DataProvider.jsx';
 import {
   getDefaultWarehouseInventory,
   isWarehouseInventory,
@@ -26,6 +27,7 @@ function QuickStockModal({
   onSuccess,
   onError,
 }) {
+  const { patchInventoryStockLocal } = useData();
   const realInventories = useMemo(
     () => (inventories || []).filter((i) => i && i.id && i.id !== 'total'),
     [inventories]
@@ -208,6 +210,23 @@ function QuickStockModal({
           otherInventoriesStock,
           reason,
         });
+      }
+      if (res?.changed && typeof patchInventoryStockLocal === 'function') {
+        const patches = [
+          {
+            inventoryId: currentInvObj.id,
+            productDocId,
+            quantity: res.after,
+          },
+        ];
+        if (res.isQuickRestock && res.sourceInventoryId) {
+          patches.push({
+            inventoryId: res.sourceInventoryId,
+            productDocId,
+            quantity: res.sourceAfter,
+          });
+        }
+        patchInventoryStockLocal(patches);
       }
       if (onSuccess) {
         onSuccess({

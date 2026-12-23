@@ -90,12 +90,6 @@ function ProductSearchModalTransfers({
   const destInventory = useMemo(() => inventories.find(i => i.id === destInventoryId), [inventories, destInventoryId]);
   const destInventoryProductMap = destInventory?.products || null;
 
-  const cartQtyMap = useMemo(() => {
-    const m = Object.create(null);
-    for (const item of cart) if (item?.docId) m[item.docId] = (m[item.docId] || 0) + (item.quantity || 0);
-    return m;
-  }, [cart]);
-
   // For transfers we also show stock info but behavior is identical for selecting quantity
   const productsWithStock = useMemo(() => {
     if (!allProducts?.length) return [];
@@ -113,8 +107,6 @@ function ProductSearchModalTransfers({
     const paralelo = Number(dolarParalelo);
     if (!(price > 0) || !(bcv > 0) || !(paralelo > 0)) return price || 0;
     const precioBsExact = price * paralelo;
-    const bsRaw = Math.ceil(precioBsExact);
-    const bsRounded10 = Math.ceil(bsRaw / 10) * 10;
     return +(precioBsExact / bcv);
   }, [appSettings]);
 
@@ -154,7 +146,7 @@ function ProductSearchModalTransfers({
   }, [productsWithStock]);
 
   const searcher = useMemo(
-    () => createSearcher(allProducts || [], { keys: ['name', 'id', 'docId'], nameKey: 'name', maxResults: 800, minScore: 8 }),
+    () => createSearcher(allProducts || [], { keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'], nameKey: 'name', maxResults: 800, minScore: 22 }),
     [allProducts]
   );
 
@@ -162,7 +154,7 @@ function ProductSearchModalTransfers({
     if (!activeInventoryId) return [];
     if (!search.trim()) return productsWithStock;
     try {
-      const results = searcher.search(search, { maxResults: 800, minScore: 6 });
+      const results = searcher.search(search, { maxResults: 800, minScore: 22 });
       return results.map(r => stockByDocId.get(r.item.docId || r.item.id) || r.item);
     } catch (e) {
       const q = search.toLowerCase();
@@ -255,7 +247,7 @@ function ProductSearchModalTransfers({
       if (costN > 0) setEditMargin(+(((priceN / costN) - 1) * 100).toFixed(2));
       else setEditMargin(100);
     } catch (e) { setEditMargin(100); }
-  }, [showModalNotice]);
+  }, []);
   const closeQtyDialog = useCallback(() => { 
     setQtyDialog(null); 
     setQtyInputValue(''); 
@@ -599,8 +591,6 @@ function ProductSearchModalTransfers({
 
 const ProductRow = React.memo(function ProductRow({ product, adjusted, focused, adjustedBsLabel, onSelect, index, destStock }) {
   const handleKey = (e) => { if ((e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSelect(); } };
-  const origPrice = product.price !== undefined ? Number(product.price) : null;
-  const baseVal = product.cost !== undefined ? Number(product.cost) : origPrice;
   const hasStock = Number(product.stock || 0) > 0;
   return (
     <div data-row-index={index} className={'lps-row' + (focused ? ' focused' : '') + (hasStock ? '' : ' no-stock')} role="option" aria-selected={focused} tabIndex={focused ? 0 : -1} onClick={onSelect} onKeyDown={handleKey}>

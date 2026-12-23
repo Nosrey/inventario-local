@@ -96,17 +96,28 @@ export function compareVariantLabels(a, b) {
 }
 
 /**
- * Builds the canonical full product name from `groupName` + `variantLabel`.
- * Example: ("Esmalte Tiffany", "Rojo M44") -> "Esmalte Tiffany Rojo M44".
+ * Normalizes any product name, group name, or variant label to canonical UPPERCASE
+ * (Spanish locale so ñ -> Ñ and accented vowels stay proper uppercase).
+ */
+export function normalizeProductName(str) {
+  return String(str || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLocaleUpperCase('es-VE');
+}
+
+/**
+ * Builds the canonical full product name from `groupName` + `variantLabel` in UPPERCASE.
+ * Example: ("Esmalte Tiffany", "Rojo M44") -> "ESMALTE TIFFANY ROJO M44".
  * Avoids duplicating the prefix if `variantLabel` already starts with `groupName`.
  */
 export function buildVariantFullName(groupName, variantLabel) {
-  const grp = String(groupName || '').trim().replace(/\s+/g, ' ');
-  const lbl = String(variantLabel || '').trim().replace(/\s+/g, ' ');
+  const grp = normalizeProductName(groupName);
+  const lbl = normalizeProductName(variantLabel);
   if (!grp) return lbl;
   if (!lbl) return grp;
-  if (lbl.toLowerCase() === grp.toLowerCase()) return grp;
-  if (lbl.toLowerCase().startsWith(`${grp.toLowerCase()} `)) return lbl;
+  if (lbl === grp) return grp;
+  if (lbl.startsWith(`${grp} `)) return lbl;
   return `${grp} ${lbl}`;
 }
 
@@ -157,14 +168,14 @@ export function detectCommonPrefixAndLabels(selectedProducts = []) {
       .trim();
 
   const rawPrefix = commonLen > 0 ? tokenLists[0].slice(0, commonLen).join(' ') : '';
-  const suggestedGroupName = cleanTrailingSeparators(rawPrefix);
+  const suggestedGroupName = normalizeProductName(cleanTrailingSeparators(rawPrefix));
 
   const usedColors = list
     .map((p) => String(p.variantColorHex || '').trim())
     .filter(Boolean);
 
   const suggestedVariants = list.map((p, idx) => {
-    const existingLabel = String(p.variantLabel || '').trim();
+    const existingLabel = normalizeProductName(p.variantLabel || '');
     const tokens = tokenLists[idx];
     const remainder =
       commonLen > 0 ? cleanLeadingSeparators(tokens.slice(commonLen).join(' ')) : String(p.name || '').trim();
@@ -176,11 +187,11 @@ export function detectCommonPrefixAndLabels(selectedProducts = []) {
     return {
       docId: p.docId || String(p.id),
       id: p.id,
-      name: p.name || '',
+      name: normalizeProductName(p.name || ''),
       price: Number(p.price) || 0,
       cost: Number(p.cost) || 0,
       priceException: Boolean(p.priceException),
-      variantLabel: existingLabel || remainder || String(p.name || `Opción ${idx + 1}`).trim(),
+      variantLabel: existingLabel || normalizeProductName(remainder || p.name || `OPCIÓN ${idx + 1}`),
       variantColorHex: colorHex,
     };
   });
@@ -214,7 +225,7 @@ export function deriveProductGroups(products = [], inventories = []) {
     if (!entry) {
       entry = {
         groupId: gid,
-        groupName: String(p.groupName || '').trim() || 'Grupo sin nombre',
+        groupName: normalizeProductName(p.groupName || '') || 'GRUPO SIN NOMBRE',
         groupDisplayMode: p.groupDisplayMode === 'separate' ? 'separate' : 'grouped',
         groupSyncPrice: p.groupSyncPrice !== false,
         brandId: p.brandId || null,
@@ -292,7 +303,7 @@ export async function saveProductGroupBatch({
   removedDocIds = [],
 }) {
   if (!db) throw new Error('Base de datos no disponible.');
-  const cleanGroupName = String(groupName || '').trim();
+  const cleanGroupName = normalizeProductName(groupName);
   if (!cleanGroupName) throw new Error('Escribe un nombre para el grupo de variantes.');
   if (!Array.isArray(members) || members.length === 0) {
     throw new Error('Selecciona al menos un producto para el grupo.');
@@ -306,20 +317,22 @@ export async function saveProductGroupBatch({
   for (const m of members) {
     const docId = m.docId || String(m.id);
     if (!docId) continue;
-    const label = String(m.variantLabel || '').trim();
+    const label = normalizeProductName(m.variantLabel || '');
     const patch = {
       groupId: finalGroupId,
       groupName: cleanGroupName,
       groupDisplayMode: displayMode,
       groupSyncPrice: syncPriceFlag,
       priceException: Boolean(m.priceException),
-      variantLabel: label || String(m.name || '').trim(),
+      variantLabel: label || normalizeProductName(m.name || ''),
       variantColorHex: String(m.variantColorHex || '').trim(),
       updatedAt: serverTimestamp(),
     };
     if (applyNameFormula) {
       const fullName = buildVariantFullName(cleanGroupName, label || m.name);
       if (fullName) patch.name = fullName;
+    } else if (m.name) {
+      patch.name = normalizeProductName(m.name);
     }
     if (m.price !== undefined && m.price !== null && Number.isFinite(Number(m.price)) && Number(m.price) >= 0) {
       patch.price = Number(m.price);
@@ -347,7 +360,7 @@ export async function saveProductGroupBatch({
     const preservedName =
       rm.groupName || rm.variantLabel
         ? buildVariantFullName(rm.groupName || cleanGroupName, rm.variantLabel || rm.name)
-        : (rm.name ? String(rm.name).trim() : null);
+        : (rm.name ? normalizeProductName(rm.name) : null);
 
     const detachPatch = {
       groupId: null,

@@ -6,6 +6,8 @@ import { useData } from '../../context/DataProvider.jsx';
 import { ALL_PAYMENT_LABELS, formatPaymentsSummary } from '../../utils/payments.js';
 import { STOCK_ADJUST_SENTINEL } from '../../utils/inventoryActions.js';
 import { formatEditDiffs, getEditTypeLabel } from '../../utils/productTracker.js';
+import { matchesSmartQuery } from '../../utils/smartSearch.js';
+import { normalizeProductName } from '../../utils/productVariants.js';
 import ProductTracker from './ProductTracker.jsx';
 import './History.css';
 
@@ -374,20 +376,23 @@ function History() {
           editDiffsText,
           ...(Array.isArray(s.payments) ? s.payments.map(p => `${p.method || ''} ${p.ref || ''}`) : []),
           ...(Array.isArray(s.items) ? s.items.map(i => i.name) : [])
-        ].filter(Boolean).join(' ').toLowerCase();
-        if (!haystack.includes(term)) return false;
+        ].filter(Boolean).join(' ');
+        if (!matchesSmartQuery(haystack, term)) return false;
       }
       return true;
     });
   }, [allSales, filterInventory, filterMethod, searchTerm, dateFromMs, dateToMs, mode, productsMap, brandsMap]);
 
+  const localUsersMapRef = useRef(localUsersMap);
+  localUsersMapRef.current = localUsersMap;
+
   // Fetch missing user display names on demand for buys, transfers & inventoryEdits
   useEffect(() => {
     if (mode !== 'buys' && mode !== 'transfers' && mode !== 'inventoryEdits') return;
     const uids = Array.from(new Set(filteredSales.map(s => s.userId).filter(Boolean)));
-  // removed verbose debug logs
+    const curLocal = localUsersMapRef.current;
     // determine which uids we don't have yet (neither globalUsersMap nor localUsersMap)
-    const missing = uids.filter(uid => !(globalUsersMap && globalUsersMap[uid]) && !(localUsersMap && localUsersMap[uid]) && !fetchingUidsRef.current.has(uid));
+    const missing = uids.filter(uid => !(globalUsersMap && globalUsersMap[uid]) && !(curLocal && Object.prototype.hasOwnProperty.call(curLocal, uid)) && !fetchingUidsRef.current.has(uid));
     if (missing.length === 0) return;
 
     let cancelled = false;
@@ -766,7 +771,7 @@ function History() {
               {filteredSales.map((ed) => {
                 const diffs = formatEditDiffs(ed, brandsMap);
                 const prodInfo = ed.productId ? productsMap?.[ed.productId] : null;
-                const prodLabel = ed.productName || prodInfo?.name || ed.snapshot?.name || (ed.productId ? `Producto #${ed.productId}` : 'Producto');
+                const prodLabel = normalizeProductName(ed.productName || prodInfo?.name || ed.snapshot?.name || (ed.productId ? `PRODUCTO #${ed.productId}` : 'PRODUCTO'));
                 const typeLabel = getEditTypeLabel(ed.type);
                 const typeClass =
                   ed.type === 'quick_stock_adjust'
@@ -1037,10 +1042,10 @@ function History() {
                             </tr>
                           </thead>
                           <tbody>
-                            {(sale.items || []).map(it => (
-                              <tr key={it.productDocId || `${it.name}-${Math.random()}`}>
+                            {(sale.items || []).map((it, idx) => (
+                              <tr key={it.productDocId ? `${it.productDocId}-${idx}` : `${it.name || 'item'}-${idx}`}>
                                 <td>
-                                {it.name}
+                                {normalizeProductName(it.name)}
                                 {mode === 'sells' && it.stockBefore !== undefined && it.stockAfter !== undefined && (
                                   <small style={{ display: 'block', opacity: 0.72, fontSize: '0.72rem' }}>
                                     Stock: {it.stockBefore} → {it.stockAfter}
@@ -1084,10 +1089,10 @@ function History() {
                           </tr>
                         </thead>
                         <tbody>
-                          {(sale.items || []).map(it => (
-                            <tr key={it.productDocId || `${it.name}-${Math.random()}`}>
+                          {(sale.items || []).map((it, idx) => (
+                            <tr key={it.productDocId ? `${it.productDocId}-${idx}` : `${it.name || 'item'}-${idx}`}>
                               <td>
-                                {it.name}
+                                {normalizeProductName(it.name)}
                                 {mode === 'sells' && it.stockBefore !== undefined && it.stockAfter !== undefined && (
                                   <small style={{ display: 'block', opacity: 0.72, fontSize: '0.72rem' }}>
                                     Stock: {it.stockBefore} → {it.stockAfter}

@@ -1552,6 +1552,7 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   padding: 0.28rem 0.58rem;
   border-radius: 999px;
   border: 1px solid var(--lps-border);
@@ -1591,6 +1592,57 @@
   background-image: none !important;
   -webkit-appearance: none;
   appearance: none;
+}
+
+@media (min-width: 641px) {
+  .cashier-product-search .lps-filters {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.85rem;
+    flex-wrap: nowrap;
+    padding: 0.78rem 1.1rem 0.75rem;
+  }
+
+  .cashier-product-search .lps-field-inv {
+    flex: 0 0 auto;
+    min-width: 0;
+    gap: 0.32rem;
+  }
+
+  .cashier-product-search .lps-field-search {
+    flex: 1 1 0;
+    min-width: 240px;
+    gap: 0.32rem;
+  }
+
+  .cashier-product-search .lps-inv-row .lps-select {
+    width: 175px !important;
+    min-width: 140px;
+    max-width: 210px;
+    height: 40px !important;
+    min-height: 40px !important;
+    padding: 0 2rem 0 0.72rem !important;
+    border-radius: 10px !important;
+    font-size: 0.86rem !important;
+    line-height: 38px !important;
+    box-sizing: border-box;
+    flex: 0 0 auto;
+  }
+
+  .cashier-product-search .lps-count-chip {
+    height: 40px;
+    padding: 0 0.72rem;
+    border-radius: 10px;
+    font-size: 0.74rem;
+    box-sizing: border-box;
+  }
+
+  .cashier-product-search .lps-search-box .lps-input {
+    height: 40px !important;
+    min-height: 40px !important;
+    border-radius: 10px !important;
+    font-size: 0.88rem;
+  }
 }
 
 .cashier-product-search .lps-search-box .lps-input::-webkit-search-decoration,
@@ -1776,6 +1828,47 @@
   font-variant-numeric: tabular-nums;
 }
 
+.cashier-product-search .lps-close-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+  width: auto !important;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 0.95rem !important;
+  margin: 0 !important;
+  flex-shrink: 0;
+  border-radius: 11px;
+  border: 1px solid var(--lps-border-strong, var(--lps-border));
+  background: var(--c-surface-alt);
+  color: var(--lps-text);
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background var(--lps-transition), border-color var(--lps-transition), transform 0.1s ease;
+}
+
+.cashier-product-search .lps-close-pill:hover,
+.cashier-product-search .lps-close-pill:focus-visible {
+  background: color-mix(in srgb, var(--lps-primary) 14%, var(--c-surface-alt));
+  border-color: var(--lps-primary);
+  outline: none;
+}
+
+.cashier-product-search .lps-close-pill:active {
+  transform: scale(0.97);
+}
+
+.cashier-product-search .lps-close-pill-x {
+  font-size: 1.35rem;
+  font-weight: 500;
+  line-height: 1;
+  opacity: 0.9;
+}
+
 .cashier-product-search .lps-footer {
   display: flex;
   align-items: center;
@@ -1796,26 +1889,20 @@
     --lps-row-height: 136px;
   }
 
-  /* Header compacto y perfectamente alineado */
+  /* Header amplio y táctil: título limpio a la izquierda y botón Cerrar × grande (44px) a la derecha */
   .cashier-product-search .lps-header {
-    padding: 0.6rem 0.75rem;
-    gap: 0.5rem;
+    padding: 0.55rem 0.75rem;
+    gap: 0.65rem;
     align-items: center;
   }
 
   .cashier-product-search .lps-title {
-    font-size: 0.98rem;
+    font-size: 1.02rem;
     font-weight: 700;
-    line-height: 1;
+    line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .cashier-product-search .lps-header-controls {
-    gap: 0.45rem;
-    flex-shrink: 0;
-    align-items: center;
   }
 
   .cashier-product-search .lps-smart-label-full {
@@ -1827,19 +1914,19 @@
   }
 
   .cashier-product-search .lps-smart-search-toggle {
-    height: 34px;
-    min-height: 34px;
-    padding: 0 0.6rem;
-    font-size: 0.74rem;
-    gap: 0.38rem;
+    height: 38px;
+    min-height: 38px;
+    padding: 0 0.72rem;
+    font-size: 0.78rem;
+    gap: 0.42rem;
     border-radius: 10px;
   }
 
-  .cashier-product-search .lps-close {
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
-    font-size: 1.25rem;
+  .cashier-product-search .lps-close-pill {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 0.95rem !important;
+    font-size: 0.88rem;
   }
 
   /* Filtros optimizados para pulgar y teclado móvil (buscador primero, 16px evita zoom en iOS) */
@@ -2049,31 +2136,25 @@
 
   /* Footer slim respetando safe-area en móviles */
   .cashier-product-search .lps-footer {
-    padding: 0.48rem 0.75rem;
-    padding-bottom: max(0.48rem, env(safe-area-inset-bottom));
+    padding: 0.5rem 0.75rem;
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
     justify-content: space-between;
-  }
-
-  .cashier-product-search .lps-footer-hint {
-    font-size: 0.72rem;
   }
 
   .cashier-product-search .lps-footer .lps-btn {
     width: auto !important;
+    height: 38px;
+    min-height: 38px;
     margin: 0 !important;
-    padding: 0.42rem 0.95rem;
+    padding: 0 1rem;
     font-size: 0.82rem;
     flex-shrink: 0;
   }
 }
 
 @media (max-width: 360px) {
-  .cashier-product-search .lps-footer-hint {
-    display: none;
-  }
-
   .cashier-product-search .lps-footer {
-    justify-content: flex-end;
+    gap: 0.45rem;
   }
 }
 

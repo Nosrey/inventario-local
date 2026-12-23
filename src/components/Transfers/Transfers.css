@@ -1,171 +1,388 @@
 @import '../Cashier/Cashier.css';
 
-/* Minimal transfers overrides to adapt cashier layout */
+/* ============================================================================
+   Transfers — Interfaz limpia y mobile-first (estilo Cashier / Inventory)
+   ============================================================================ */
+.transfers-page {
+  padding-bottom: 5.5rem;
+}
+
+.transfers-page-header {
+  padding: 0 0.25rem 0.75rem;
+}
+
 .transfers-card {
-  padding: 12px;
-  background: var(--c-article-gradient);
-}
-/* Give the header more vertical breathing room inside transfers card */
-.transfers-card .cashier-header { padding-top: 8px; padding-bottom: 12px; }
-.transfer-selectors { display:flex; gap:12px; align-items:flex-start; width:100%; margin-bottom:8px; }
-.selector { display:flex; flex-direction:column; gap:6px; min-width:0; align-items:center; }
-.selector .label { font-weight:600; font-size:0.85rem; color:var(--c-text-dim); text-align:center; width:100%; max-width:220px; }
-.selector select { padding:.45rem .6rem; border-radius:var(--c-radius-sm); border:1px solid var(--c-border); background:var(--c-surface-alt); color:var(--c-text); }
-.transfer-note { margin-left:auto; color:var(--c-text-dim); }
-
-.transfers-list { margin-top:6px; }
-.cart-empty { padding:18px; text-align:center; color:var(--c-text-dim); }
-
-/* Ensure last cart row has extra breathing room so footer/button doesn't stick to it */
-.transfers-card .cart-body .cart-row:last-child { margin-bottom: 12px; }
-
-/* Add spacing under the header row so columns don't feel cramped */
-.transfers-card .cart-header-row { margin-bottom: 10px; }
-
-.cart-row { align-items:center; }
-.cart-name { font-weight:600; }
-.cart-cell.price { font-weight:600; color:var(--c-text-dim); }
-.cart-cell.subtotal span { font-weight:700; }
-
-.confirm-btn { min-width:180px; }
-
-/* small responsive tweaks */
-@media (max-width:760px){
-  .transfer-selectors{flex-direction:column;align-items:stretch; padding:12px;}
-  /* center the note text on mobile and remove left margin */
-  .transfer-note{margin-left:0; text-align:center;}
+  padding: 1rem 1.1rem !important;
+  margin: 0 !important;
+  border-radius: 16px !important;
+  border: 1px solid var(--c-border) !important;
+  background: var(--c-article-gradient, var(--c-surface)) !important;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
 }
 
-/* Pill style for inventory selects and arrow between them */
-.selector .pill-select { display:inline-flex; gap:10px; align-items:center; padding:0; border-radius:18px; }
-
-/* Simplified pill/button look: flat, single color, subtle shadow */
-.selector .pill-select button{ display:inline-flex; align-items:center; justify-content:center; background:var(--c-surface-alt); border:1px solid var(--c-border-soft); color:var(--c-text); padding:.5rem 1.05rem; border-radius:999px; cursor:pointer; font-weight:700; font-size:1.02rem; line-height:1; min-height:44px; margin:0; }
-.selector .pill-select button:hover{ background:var(--c-surface); }
-.selector .pill-select button:focus{ outline:none; box-shadow: var(--c-focus); }
-.selector .pill-select button.active{ background: var(--c-accent); color:#fff; border-color: transparent; box-shadow: 0 6px 14px rgba(var(--c-accent-rgb)/.12); }
-
-/* Force no bottom margin that could descentrar */
-.selector .pill-select button, .selector .pill-select button *{ margin:0 !important; }
-
-/* place arrow at the bottom (aligned with the bottom of pills) */
-.transfer-arrow{display:flex;align-items:center;justify-content:center;color:var(--c-text-dim);padding:0 6px; align-self:flex-end}
-
-/* circular arrow container: subtle, no shadow to avoid click impression */
-.transfer-arrow{ width:48px; height:48px; border-radius:24px; background:transparent; border:1px solid var(--c-border-soft); box-shadow: none; }
-.transfer-arrow svg{width:20px;height:20px; display:block; margin:0 auto}
-.transfer-arrow svg path{stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round}
-
-/* non-interactive: cursor default */
-.transfer-arrow:hover{ cursor: default; }
-
-/* accent color when either side is active (helps visibility) */
-.transfer-arrow.active{ color:var(--c-accent); }
-
-/* Dropdown menu for pills */
-.pill-select{ position:relative; }
-.pill-menu{ position:absolute; top:calc(100% + 8px); left:0; min-width:160px; display:flex; flex-direction:column; gap:4px; padding:4px; border-radius:8px; background:var(--c-surface-alt); border:1px solid var(--c-border-soft); box-shadow:0 6px 16px var(--c-border-soft); z-index:1200; }
-.pill-menu .menu-item{ background:transparent; border:0; padding:.28rem .6rem; border-radius:4px; text-align:left; color:var(--c-text-dim); cursor:pointer; font-weight:500; display:flex; align-items:center; gap:8px; position:relative; transition: background .12s ease, color .12s ease; font-size:0.92rem; }
-.pill-menu .menu-item:hover{ background: var(--c-blue-soft); color:var(--c-text); }
-/* active: subtle background and slightly stronger weight — no blue accent */
-.pill-menu .menu-item.active{ color:var(--c-text); font-weight:600; background: var(--c-blue-soft); }
-
-/* thin separators between items (like hr, subtle) */
-.pill-menu .menu-item:not(:last-child){ border-bottom: 1px solid var(--c-border-soft); }
-
-@media (max-width:760px){
-  /* Ocultar cabecera de columnas de escritorio en móvil (evita P R O D U C T O vertical y overflow) */
-  .transfers-card .cart-header-row {
-    display: none !important;
-  }
-  .transfers-body,
-  .transfers-card,
-  .transfers-list {
-    max-width: 100%;
-    min-width: 0;
-    box-sizing: border-box;
-  }
-  .transfers-card {
-    padding: 0.75rem !important;
-  }
-  .transfer-selectors {
-    padding: 0.5rem 0.25rem;
-    gap: 0.5rem;
-  }
-  .selector {
-    width: 100%;
-  }
-  .selector .pill-select {
-    width: 100%;
-    justify-content: center;
-  }
-  .selector .pill-select > button {
-    width: 100%;
-    max-width: 240px;
-  }
-  .pill-menu {
-    left: 50%;
-    transform: translateX(-50%);
-    min-width: min(220px, calc(100vw - 3rem));
-    max-width: calc(100vw - 2.5rem);
-  }
-  .transfers-card .cart-row {
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
-    box-sizing: border-box;
-    padding: 0.75rem;
-  }
-  .transfers-card .cart-cell,
-  .transfers-card .cart-name {
-    min-width: 0;
-    max-width: 100%;
-    word-break: break-word;
-  }
-  .transfers-card .cart-footer {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.75rem;
-  }
-  .transfers-card .cart-footer .confirm-btn {
-    width: 100%;
-    min-width: 0;
-  }
-  /* On mobile, show the arrow pointing down (transfer from the top selector to the bottom)
-     and make it larger and more prominent while keeping desktop unchanged. */
-  .transfer-arrow{
-    transform: rotate(90deg); /* rotate the right-pointing icon to point down */
-    margin:6px auto; /* center and add breathing room */
-    width:52px; height:52px; border-radius:26px;
-    background: rgba(var(--c-accent-rgb), 0.06);
-    border: 1px solid rgba(var(--c-accent-rgb), 0.12);
-    color: var(--c-accent);
-    align-self:center;
-    display:flex; align-items:center; justify-content:center;
-  }
-  .transfer-arrow svg{ width:26px; height:26px; }
-  /* Add extra space below the destination selector on mobile only */
-  .selector.to { margin-bottom: 10px; }
-  /* Slightly larger, more touch-friendly labels on mobile */
-  .selector .label { font-size: 0.9rem; }
+/* Selector de dirección (Origen -> Destino) compacto en 1 fila incluso en móvil */
+.transfer-selectors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px minmax(0, 1fr) auto;
+  gap: 0.65rem;
+  align-items: end;
+  width: 100%;
+  padding: 0.75rem 0.85rem;
+  border-radius: 13px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-surface-alt);
+  box-sizing: border-box;
 }
 
-/* Space specifically under the 'Total items:' line inside Transfers card footer */
-.transfers-card .cart-footer .totals-line { margin-bottom: 0.6rem; }
+.selector {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  min-width: 0;
+}
 
-/* Badges for showing pending updates in transfer list */
+.selector .label {
+  margin: 0;
+  font-weight: 700;
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--c-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.selector .pill-select {
+  position: relative;
+  width: 100%;
+}
+
+.selector .pill-select > button.tr-inv-btn {
+  width: 100% !important;
+  height: 40px;
+  margin: 0 !important;
+  padding: 0 0.75rem !important;
+  border-radius: 10px !important;
+  border: 1px solid color-mix(in srgb, var(--c-accent) 45%, transparent) !important;
+  background: var(--c-accent) !important;
+  color: #ffffff !important;
+  font-weight: 700;
+  font-size: 0.88rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.selector .pill-select > button.tr-inv-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.tr-inv-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-inv-caret {
+  font-size: 0.78rem;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.transfer-arrow {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-surface);
+  color: var(--c-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: end;
+  margin-bottom: 2px;
+}
+
+.transfer-arrow svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.tr-add-inline-btn {
+  width: auto !important;
+  height: 40px;
+  margin: 0 !important;
+  padding: 0 0.9rem !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--c-blue-border-strong, var(--c-accent)) !important;
+  background: var(--c-blue-soft) !important;
+  color: var(--c-accent) !important;
+  font-size: 0.84rem !important;
+  font-weight: 700 !important;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tr-add-inline-btn:hover:not(:disabled) {
+  background: var(--c-accent) !important;
+  color: #ffffff !important;
+}
+
+.pill-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 200px;
+  max-width: calc(100vw - 2rem);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.45);
+  z-index: 1200;
+}
+
+.selector.to .pill-menu {
+  left: auto;
+  right: 0;
+}
+
+.pill-menu .menu-item {
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0.5rem 0.65rem !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--c-text) !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.pill-menu .menu-item:hover,
+.pill-menu .menu-item.active {
+  background: var(--c-blue-soft) !important;
+  color: var(--c-accent) !important;
+}
+
+.tr-role-tag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  opacity: 0.78;
+  white-space: nowrap;
+}
+
+/* Lista y estado vacío */
+.transfers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.tr-empty-state {
+  padding: 2rem 1rem;
+  text-align: center;
+  border-radius: 13px;
+  border: 1px dashed var(--c-border);
+  background: var(--c-surface-alt);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.tr-empty-state p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--c-text-dim);
+}
+
+.tr-empty-add-btn {
+  width: auto !important;
+  margin: 0 !important;
+  padding: 0.55rem 1.05rem !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--c-accent) !important;
+  background: var(--c-accent) !important;
+  color: #ffffff !important;
+  font-size: 0.84rem !important;
+  font-weight: 700 !important;
+  cursor: pointer;
+}
+
+/* Tarjetas de productos a transferir */
+.tr-items-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.tr-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.8rem 0.88rem;
+  border-radius: 14px;
+  border: 1px solid var(--c-border);
+  background: var(--c-surface);
+  box-shadow: 0 2px 8px -4px rgba(0, 0, 0, 0.2);
+}
+
+.tr-item-top {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 32px;
+  gap: 0.7rem;
+  align-items: start;
+}
+
+.tr-thumb-btn {
+  width: 48px !important;
+  height: 48px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 1px solid var(--c-border-soft) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  background: var(--c-surface-alt) !important;
+  cursor: zoom-in;
+  display: block;
+}
+
+.tr-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tr-thumb-ph {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-surface-alt);
+  color: var(--c-text-dim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+
+.tr-item-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.tr-item-name {
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--c-text);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.tr-remove-btn {
+  width: 32px !important;
+  height: 32px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 9px !important;
+  border: 1px solid var(--c-border-soft) !important;
+  background: var(--c-surface-alt) !important;
+  color: var(--c-text-dim) !important;
+  font-size: 1.2rem !important;
+  line-height: 1 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tr-remove-btn:hover:not(:disabled) {
+  border-color: var(--c-danger-border) !important;
+  background: var(--c-danger-soft) !important;
+  color: #ef4444 !important;
+}
+
+.tr-item-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding-top: 0.58rem;
+  border-top: 1px solid color-mix(in srgb, var(--c-border-soft) 80%, transparent);
+  flex-wrap: wrap;
+}
+
+.tr-stock-flow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.tr-flow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tr-flow-chip.is-origin {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
+.tr-flow-chip.is-dest {
+  background: var(--c-blue-soft);
+  color: var(--c-accent);
+}
+
+.tr-qty-control {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* Badges de edición */
 .cart-badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-top: 0.35rem;
+  gap: 0.35rem;
 }
 
 .cart-badge {
   font-size: 0.7rem;
-  font-weight: 600;
-  padding: 0.2rem 0.5rem;
-  border-radius: 4px;
+  font-weight: 700;
+  padding: 0.14rem 0.46rem;
+  border-radius: 999px;
   white-space: nowrap;
   background: var(--c-surface-alt);
   border: 1px solid var(--c-border-soft);
@@ -179,13 +396,148 @@
 }
 
 .cart-badge.cost-badge {
-  background: rgba(255, 159, 64, 0.1);
-  border-color: rgba(255, 159, 64, 0.25);
-  color: rgb(255, 159, 64);
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #f59e0b;
 }
 
 .cart-badge.qty-badge {
   background: var(--c-blue-soft);
   border-color: var(--c-blue-border);
   color: var(--c-accent);
+}
+
+/* Footer limpio que NUNCA choca con el botón flotante + */
+.tr-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.85rem 0.95rem;
+  border-radius: 13px;
+  border: 1px solid var(--c-border-soft);
+  background: var(--c-surface-alt);
+}
+
+.tr-footer-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  font-size: 0.86rem;
+  color: var(--c-text-dim);
+}
+
+.tr-footer-summary strong {
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--c-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.tr-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.tr-clear-btn {
+  width: auto !important;
+  height: 42px;
+  margin: 0 !important;
+  padding: 0 0.9rem !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--c-border) !important;
+  background: var(--c-surface) !important;
+  color: var(--c-text-dim) !important;
+  font-size: 0.84rem !important;
+  font-weight: 700 !important;
+  cursor: pointer;
+}
+
+.tr-clear-btn:hover:not(:disabled) {
+  border-color: var(--c-danger-border) !important;
+  color: #ef4444 !important;
+}
+
+.tr-confirm-btn {
+  width: auto !important;
+  height: 42px !important;
+  min-width: 170px !important;
+  margin: 0 !important;
+  padding: 0 1.1rem !important;
+  border-radius: 10px !important;
+  font-size: 0.88rem !important;
+  font-weight: 700 !important;
+}
+
+@media (max-width: 760px) {
+  .transfers-page {
+    padding: 0.65rem 0.35rem 6rem !important;
+  }
+
+  .transfers-card {
+    padding: 0.75rem 0.65rem !important;
+    border-radius: 14px !important;
+  }
+
+  .transfer-selectors {
+    grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.65rem;
+  }
+
+  .tr-add-inline-btn {
+    grid-column: 1 / -1;
+    width: 100% !important;
+    height: 38px;
+  }
+
+  .transfer-arrow {
+    width: 32px;
+    height: 32px;
+    margin-bottom: 4px;
+  }
+
+  .selector .pill-select > button.tr-inv-btn {
+    height: 38px;
+    font-size: 0.82rem;
+    padding: 0 0.6rem !important;
+  }
+
+  .tr-item-card {
+    padding: 0.72rem;
+  }
+
+  .tr-item-bottom {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .tr-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.65rem;
+    padding: 0.78rem;
+  }
+
+  .tr-footer-summary {
+    justify-content: space-between;
+  }
+
+  .tr-footer-actions {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.5rem;
+    width: 100%;
+  }
+
+  .tr-footer-actions:has(> :only-child) {
+    grid-template-columns: 1fr;
+  }
+
+  .tr-confirm-btn {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
 }

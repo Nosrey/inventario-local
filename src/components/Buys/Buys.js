@@ -1,5 +1,5 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { doc, setDoc, serverTimestamp, updateDoc, getDoc, getDocFromServer, runTransaction, collection, addDoc } from 'firebase/firestore';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { doc, setDoc, serverTimestamp, getDoc, getDocFromServer, runTransaction, collection, addDoc } from 'firebase/firestore';
 import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { db } from '../../firebase.js';
 import QtyButton from '../UI/QtyButton';
@@ -7,6 +7,7 @@ import { useData } from '../../context/DataProvider.jsx';
 import ProductSearchModal from './ProductSearchModalBuys/ProductSearchModalBuys.js';
 import ImageViewerModal from '../ImageViewerModal/ImageViewerModal';
 import AddProductButton from '../AddProductButton/AddProductButton.js';
+import { normalizeProductName } from '../../utils/productVariants.js';
 import './Buys.css';
 
 // Reuse same conversion helper as Cashier
@@ -47,7 +48,6 @@ function Buys({ user, initialActiveInventoryId }) {
   }, []);
   const [activeInventoryId, setActiveInventoryId] = useState(null);
 
-  const defaultCustomer = { name: '', phone: '', id: '', address: '', notes: '' };
   const initialTabs = Array.from({ length: 9 }, (_, i) => ({
     id: String(i + 1),
     name: String(i + 1),
@@ -70,14 +70,12 @@ function Buys({ user, initialActiveInventoryId }) {
       showNotification('No hay un reintento disponible.', 'error');
       return;
     }
-    console.log('Manual retry invoked');
     // Show immediate feedback and start the attempt
     setNotification({ message: `${retryRef.current.lastErrMsg || 'Error al procesar la compra'}. Reintentando...`, type: 'error' });
     setIsProcessingBuy(true);
     try {
       await retryRef.current.attempt();
     } catch (e) {
-      console.log('Manual retry attempt failed', e);
       // If it fails, attempt() will schedule the countdown and persistent notification
     } finally {
       setIsProcessingBuy(false);
@@ -101,16 +99,14 @@ function Buys({ user, initialActiveInventoryId }) {
     }
   };
   const loadedFromCacheRef = useRef(false);
-  const [lastLoadInfo, setLastLoadInfo] = useState({ quickKey: null, finalKey: null, persistedAt: null });
-  const [parsedQuickPayload, setParsedQuickPayload] = useState(null);
-  const [parsedFinalPayload, setParsedFinalPayload] = useState(null);
+  const lastLoadInfoRef = useRef({ quickKey: null, quickCount: 0, finalKey: null, persistedAt: null });
 
-  const makeCacheKeys = () => {
+  const makeCacheKeys = useCallback(() => {
     const keys = [];
     if (user?.uid) keys.push(`buys:state:${user.uid}`);
     keys.push('buys:state:anon');
     return keys;
-  };
+  }, [user?.uid]);
 
   useEffect(() => {
     setAppSettings({ dolarBCV: Number(settings.dolarBCV) || 0, dolarParalelo: Number(settings.dolarParalelo) || 0 });
@@ -125,10 +121,7 @@ function Buys({ user, initialActiveInventoryId }) {
   useEffect(() => {
     if (quickLoadedRef.current) return;
     try {
-      // intentamos leer anon y user (si existe); priorizamos user si está presente
-      const keys = [];
-      if (user?.uid) keys.push(`buys:state:${user.uid}`);
-      keys.push('buys:state:anon');
+      const keys = makeCacheKeys();
 
       let raw = null;
       let usedKey = null;
@@ -137,9 +130,9 @@ function Buys({ user, initialActiveInventoryId }) {
         if (r) { raw = r; usedKey = k; break; }
       }
       if (!raw) { quickLoadedRef.current = true; return; }
-  const parsed = JSON.parse(raw);
-  const quickCount = Array.isArray(parsed.tabs) ? parsed.tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
-  setLastLoadInfo(prev => ({ ...prev, quickKey: usedKey || null, quickCount }));
+      const parsed = JSON.parse(raw);
+      const quickCount = Array.isArray(parsed.tabs) ? parsed.tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
+      lastLoadInfoRef.current = { ...lastLoadInfoRef.current, quickKey: usedKey || null, quickCount };
       if (!parsed || !Array.isArray(parsed.tabs)) { quickLoadedRef.current = true; return; }
 
       // Normalizar/llenar tabs faltantes (asegura 9 pestañas con ids 1..9)
@@ -171,7 +164,7 @@ function Buys({ user, initialActiveInventoryId }) {
 
       // Mostrar notificación genérica si se restauraron items (evitar duplicados)
       if (!notifiedLoadedRef.current && quickCount > 0) {
-        showNotification('Se cargaron los datos de la sesión anterior.', 'info', 5000);
+        setNotification({ message: 'Se cargaron los datos de la sesión anterior.', type: 'info' });
         notifiedLoadedRef.current = true;
       }
 
@@ -188,11 +181,15 @@ function Buys({ user, initialActiveInventoryId }) {
     } finally {
       quickLoadedRef.current = true;
     }
-  }, []);
+  }, [makeCacheKeys]);
 
   useEffect(() => {
     if (loadedFromCacheRef.current) return;
     if (!inventories.length) return;
+    if (userInteractedRef.current) {
+      loadedFromCacheRef.current = true;
+      return;
+    }
     const keys = makeCacheKeys();
     try {
       let raw = null;
@@ -202,10 +199,10 @@ function Buys({ user, initialActiveInventoryId }) {
         if (r) { raw = r; usedKey = k; break; }
       }
       if (!raw) { loadedFromCacheRef.current = true; return; }
-  const parsed = JSON.parse(raw);
-  const finalCount = Array.isArray(parsed.tabs) ? parsed.tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
-  setLastLoadInfo(prev => ({ ...prev, finalKey: usedKey || null, finalCount }));
-  if (!parsed || !Array.isArray(parsed.tabs)) { loadedFromCacheRef.current = true; return; }
+      const parsed = JSON.parse(raw);
+      const finalCount = Array.isArray(parsed.tabs) ? parsed.tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
+      lastLoadInfoRef.current = { ...lastLoadInfoRef.current, finalKey: usedKey || null, finalCount };
+      if (!parsed || !Array.isArray(parsed.tabs)) { loadedFromCacheRef.current = true; return; }
 
   // Normalizar/llenar tabs faltantes (asegura 9 pestañas con ids 1..9)
       const cachedTabs = Array.from({ length: 9 }, (_, i) => {
@@ -230,8 +227,8 @@ function Buys({ user, initialActiveInventoryId }) {
       // Restablecer activeInventoryId y activeTabId si son válidos
       if (parsed.activeInventoryId && inventories.some(i => i.id === parsed.activeInventoryId)) {
         setActiveInventoryId(parsed.activeInventoryId);
-      } else if (!activeInventoryId) {
-        setActiveInventoryId(inventories[0]?.id || null);
+      } else {
+        setActiveInventoryId((prev) => prev || inventories[0]?.id || null);
       }
       if (parsed.activeTabId && typeof parsed.activeTabId === 'string') setActiveTabId(parsed.activeTabId);
 
@@ -244,7 +241,7 @@ function Buys({ user, initialActiveInventoryId }) {
       setTabs(cleanedTabs);
       // Si no se notificó aún en la fase rápida, notificar ahora cuando haya items
       if (!notifiedLoadedRef.current && finalCount > 0) {
-        showNotification('Se cargaron los datos de la sesión anterior.', 'info', 5000);
+        setNotification({ message: 'Se cargaron los datos de la sesión anterior.', type: 'info' });
         notifiedLoadedRef.current = true;
       }
     } catch (err) {
@@ -252,70 +249,54 @@ function Buys({ user, initialActiveInventoryId }) {
     } finally {
       loadedFromCacheRef.current = true;
     }
-  }, [inventories, user?.uid]);
+  }, [inventories, makeCacheKeys]);
 
-  // Persist buys state when tabs/activeInventoryId/activeTabId change
+  // Persist buys state (debounced 250ms to keep typing smooth)
   useEffect(() => {
-    try {
-      // Only persist after we've completed the quick-load OR the user has
-      // interacted with the UI. This prevents an initial empty-state write
-      // from clobbering an existing non-empty cached payload during mount
-      // races or premature navigation.
-      if (!quickLoadedRef.current && !userInteractedRef.current) return;
+    if (!quickLoadedRef.current && !userInteractedRef.current) return undefined;
 
-      // Extra protection: if the quick-loader reported a non-empty cached
-      // payload (quickCount > 0) but our current tabs are empty and the
-      // user hasn't interacted, skip saving to avoid overwriting valid cache.
-      const currentCount = Array.isArray(tabs) ? tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
-      if (!userInteractedRef.current && lastLoadInfo.quickKey && (lastLoadInfo.quickCount || 0) > 0 && currentCount === 0) {
-        return;
-      }
+    const timer = setTimeout(() => {
+      try {
+        const currentCount = Array.isArray(tabs) ? tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
+        const loadMeta = lastLoadInfoRef.current;
+        if (!userInteractedRef.current && loadMeta.quickKey && (loadMeta.quickCount || 0) > 0 && currentCount === 0) {
+          return;
+        }
 
+        const payload = { tabs, activeInventoryId, activeTabId, savedAt: Date.now() };
+        const s = JSON.stringify(payload);
+        const keysToCheck = makeCacheKeys();
 
-  const payload = { tabs, activeInventoryId, activeTabId, savedAt: Date.now() };
-  const s = JSON.stringify(payload);
-
-  // Defensive: avoid overwriting a non-empty stored payload with an empty
-  // local payload that could appear during a mount/unmount navigation race.
-  const keysToCheck = [];
-  if (user?.uid) keysToCheck.push(`buys:state:${user.uid}`);
-  keysToCheck.push('buys:state:anon');
-
-      let skip = false;
-      // If our current state is empty and the user didn't interact, be conservative:
-      // check existing stored payloads and avoid overwriting any non-empty stored state.
-      if (currentCount === 0 && !userInteractedRef.current) {
-        try {
-          for (const k of keysToCheck) {
-            const rawStored = localStorage.getItem(k);
-            if (!rawStored) continue;
+        let skip = false;
+        if (currentCount === 0 && !userInteractedRef.current) {
+          try {
+            for (const k of keysToCheck) {
+              const rawStored = localStorage.getItem(k);
+              if (!rawStored) continue;
               try {
                 const parsedStored = JSON.parse(rawStored);
-                const storedCount = Array.isArray(parsedStored.tabs) ? parsedStored.tabs.reduce((s, t) => s + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
+                const storedCount = Array.isArray(parsedStored.tabs) ? parsedStored.tabs.reduce((s2, t) => s2 + ((t.cart && Array.isArray(t.cart)) ? t.cart.reduce((ss, it) => ss + (Number(it.quantity) || 0), 0) : 0), 0) : 0;
                 if (storedCount > 0) {
                   skip = true;
                   break;
                 }
-            } catch (e) {
-              // ignore parse errors and continue
+              } catch { /* ignore */ }
             }
-          }
-        } catch (e) {
-          // if localStorage access fails, fall back to normal persist
+          } catch { /* ignore */ }
         }
-      }
 
-      if (!skip) {
-        if (user?.uid) localStorage.setItem(`buys:state:${user.uid}`, s);
-        localStorage.setItem('buys:state:anon', s);
-  setLastLoadInfo(prev => ({ ...prev, persistedAt: Date.now() }));
+        if (!skip) {
+          if (user?.uid) localStorage.setItem(`buys:state:${user.uid}`, s);
+          localStorage.setItem('buys:state:anon', s);
+          lastLoadInfoRef.current = { ...lastLoadInfoRef.current, persistedAt: Date.now() };
+        }
+      } catch (err) {
+        console.warn('No se pudo guardar cache de buys:', err);
       }
+    }, 250);
 
-      // minimal persist (same behavior as Cashier)
-    } catch (err) {
-      console.warn('No se pudo guardar cache de buys:', err);
-    }
-  }, [tabs, activeInventoryId, activeTabId, user?.uid]);
+    return () => clearTimeout(timer);
+  }, [tabs, activeInventoryId, activeTabId, user?.uid, makeCacheKeys]);
 
   useEffect(() => {
     if (!inventories.length) return;
@@ -420,7 +401,7 @@ function Buys({ user, initialActiveInventoryId }) {
       return false;
     }
 
-    const name = String(productData.name || '').trim().replace(/\s+/g, ' ');
+    const name = normalizeProductName(productData.name);
     const payload = {
       name,
       price: Number(productData.price) || 0,
@@ -685,27 +666,6 @@ function Buys({ user, initialActiveInventoryId }) {
     setCurrentTabCart(curr => curr.map(i => i.docId === productDocId ? { ...i, quantity: q } : i));
   };
 
-  // change unit cost (USD)
-  const handleUnitCostChange = (docId, raw) => {
-    const cleaned = String(raw).replace(',', '.').trim();
-    const num = cleaned === '' ? 0 : parseFloat(cleaned);
-    if (cleaned !== '' && (!Number.isFinite(num) || num < 0)) return;
-    markUserInteracted();
-    setCurrentTabCart(curr => curr.map(i => {
-      if (i.docId !== docId) return i;
-      const newCost = cleaned === '' ? 0 : num;
-      const unit = calculateAmounts(newCost, appSettings.dolarBCV, appSettings.dolarParalelo);
-      return {
-        ...i,
-        cost: newCost,
-        customCost: true,
-        costBs: unit.bs,
-        costUsdAdjusted: unit.usdAdjusted,
-        costBsDecimals: unit.bsDecimals
-      };
-    }));
-  };
-
   // edit the USD adjusted visible value -> recalc internal cost
   const handleAdjustedCostChange = (docId, raw) => {
     const cleaned = String(raw).replace(',', '.').trim();
@@ -884,7 +844,7 @@ function Buys({ user, initialActiveInventoryId }) {
           productId: item.id ?? null,
           inventoryId: item.purchaseInventoryId || activeInventoryId,
           inventoryName: inventoryById.get(item.purchaseInventoryId || activeInventoryId)?.name || '',
-          name: item.name,
+          name: normalizeProductName(item.name),
           quantity: item.quantity,
           unitCostUSD: to2(item.cost),
           ratesUsed: { bcv: to2(appSettings.dolarBCV), paralelo: to2(appSettings.dolarParalelo) },
@@ -1083,8 +1043,7 @@ function Buys({ user, initialActiveInventoryId }) {
                 </div>
                 <div className="cart-body">
                   {cart.length === 0 && <div className="cart-empty">Añade productos para empezar una compra.</div>}
-                    {cart.map(item => {
-                    const unit = { bs: item.costBs ?? calculateAmounts(item.cost, appSettings.dolarBCV, appSettings.dolarParalelo).bs, usdAdjusted: item.costUsdAdjusted ?? calculateAmounts(item.cost, appSettings.dolarBCV, appSettings.dolarParalelo).usdAdjusted, bsDecimals: item.costBsDecimals ?? calculateAmounts(item.cost, appSettings.dolarBCV, appSettings.dolarParalelo).bsDecimals };
+                  {cart.map(item => {
                     const subtotalUSD = Number(item.cost || 0) * Number(item.quantity || 0);
                     const sub = calculateAmounts(subtotalUSD, appSettings.dolarBCV, appSettings.dolarParalelo);
                     return (
@@ -1101,7 +1060,7 @@ function Buys({ user, initialActiveInventoryId }) {
                               <img className="cart-thumb" src={item.thumbnailWebp || item.thumbnail || item.image} alt={item.name} />
                             </button>
                           )}
-                          <span className="cart-name">{item.name}</span>
+                          <span className="cart-name">{normalizeProductName(item.name)}</span>
                           {item.customCost && <small style={{ color: 'var(--c-accent)' }}>Costo personalizado</small>}
                         </div>
                         <div className="cart-cell price" data-label="Costo">

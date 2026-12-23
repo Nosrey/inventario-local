@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import './ProductSearchModal.css';
-import { createSearcher } from '../../../utils/smartSearch';
+import { createSearcher, matchesSmartQuery } from '../../../utils/smartSearch';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../../../firebase.js';
 import PhotoPromptModal from '../PhotoPromptModal/PhotoPromptModal.js';
@@ -231,7 +231,7 @@ function ProductSearchModal({
       keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'],
       nameKey: 'name',
       maxResults: 800,
-      minScore: 8,
+      minScore: 22,
     });
   }, [allProducts, localUseSmartSearch]);
 
@@ -239,17 +239,13 @@ function ProductSearchModal({
     if (!search.trim()) return productsWithStock;
     const q = search.toLowerCase();
     if (!localUseSmartSearch || !searcher) {
-      return productsWithStock.filter(
-        (p) =>
-          (p.name || '').toLowerCase().includes(q) ||
-          (p.variantLabel || '').toLowerCase().includes(q) ||
-          (p.groupName || '').toLowerCase().includes(q) ||
-          String(p.id).includes(q) ||
-          (p.docId && String(p.docId).includes(q))
-      );
+      return productsWithStock.filter((p) => {
+        const hay = `${p.name || ''} ${p.variantLabel || ''} ${p.groupName || ''} ${p.id ?? ''} ${p.docId ?? ''}`;
+        return matchesSmartQuery(hay, search);
+      });
     }
     try {
-      const results = searcher.search(search, { maxResults: 800, minScore: 6 });
+      const results = searcher.search(search, { maxResults: 800, minScore: 22 });
       return results.map((r) => {
         const p = r.item;
         const key = p.docId || p.id;
@@ -639,40 +635,15 @@ function ProductSearchModal({
 
         <header className="lps-header">
           <h2 className="lps-title">Añadir Producto</h2>
-          <div className="lps-header-controls">
-            <label className={`lps-smart-search-toggle ${localUseSmartSearch ? 'is-enabled' : ''}`}>
-              <input
-                type="checkbox"
-                checked={!!localUseSmartSearch}
-                onChange={async (e) => {
-                  const val = !!e.target.checked;
-                  setLocalUseSmartSearch(val);
-                  setSearch(rawSearch);
-                  setFocusIndex(-1);
-                  setScrollTop(0);
-                  if (listRef.current) listRef.current.scrollTop = 0;
-                  try {
-                    if (onSmartSearchChange) {
-                      await onSmartSearchChange(val);
-                    } else if (typeof user === 'object' && user?.uid) {
-                      // persist under users/{uid}.prefs.useSmartProductSearch
-                      const uRef = doc(db, 'users', user.uid);
-                      // merge prefs safely
-                      await setDoc(uRef, { prefs: { useSmartProductSearch: val } }, { merge: true });
-                    } else {
-                      localStorage.setItem('prefs:useSmartProductSearch', val ? '1' : '0');
-                    }
-                  } catch (err) {
-                    // Don't block the UI; show ephemeral notice
-                    console.debug('Could not persist smartSearch pref', err);
-                  }
-                }}
-              />
-              <span className="lps-smart-label-full">Búsqueda inteligente</span>
-              <span className="lps-smart-label-short">Inteligente</span>
-            </label>
-            <button type="button" className="lps-close" aria-label="Cerrar" onClick={onClose}>×</button>
-          </div>
+          <button
+            type="button"
+            className="lps-close-pill"
+            aria-label="Cerrar buscador"
+            onClick={onClose}
+          >
+            <span>Cerrar</span>
+            <span className="lps-close-pill-x" aria-hidden="true">×</span>
+          </button>
         </header>
 
         <div className="lps-filters">
@@ -852,7 +823,34 @@ function ProductSearchModal({
         </div>
 
         <footer className="lps-footer">
-          <span className="lps-footer-hint">Toca un producto para elegir cantidad</span>
+          <label className={`lps-smart-search-toggle ${localUseSmartSearch ? 'is-enabled' : ''}`}>
+            <input
+              type="checkbox"
+              checked={!!localUseSmartSearch}
+              onChange={async (e) => {
+                const val = !!e.target.checked;
+                setLocalUseSmartSearch(val);
+                setSearch(rawSearch);
+                setFocusIndex(-1);
+                setScrollTop(0);
+                if (listRef.current) listRef.current.scrollTop = 0;
+                try {
+                  if (onSmartSearchChange) {
+                    await onSmartSearchChange(val);
+                  } else if (typeof user === 'object' && user?.uid) {
+                    const uRef = doc(db, 'users', user.uid);
+                    await setDoc(uRef, { prefs: { useSmartProductSearch: val } }, { merge: true });
+                  } else {
+                    localStorage.setItem('prefs:useSmartProductSearch', val ? '1' : '0');
+                  }
+                } catch (err) {
+                  console.debug('Could not persist smartSearch pref', err);
+                }
+              }}
+            />
+            <span className="lps-smart-label-full">Búsqueda inteligente</span>
+            <span className="lps-smart-label-short">Inteligente</span>
+          </label>
           <button className="lps-btn" type="button" onClick={onClose}>Cerrar</button>
         </footer>
       </div>

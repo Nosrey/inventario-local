@@ -6,6 +6,7 @@ import { calculateAmounts, formatBs, formatUSD } from '../../utils/currency.js';
 import { ALL_PAYMENT_LABELS } from '../../utils/payments.js';
 import { ensureHistoryCoverage, getHistoryCacheSnapshot } from '../../utils/historyCache.js';
 import { buildSalesChartBuckets, extractProductEvents, toMillisSafe } from '../../utils/productTracker.js';
+import { createSearcher } from '../../utils/smartSearch.js';
 import './ProductTracker.css';
 
 const PERIOD_DOC_BUDGET = {
@@ -103,22 +104,23 @@ function ProductTracker({ resolveUserDisplay }) {
 
   const selectedProduct = selectedDocId ? productsMap?.[selectedDocId] : null;
 
+  const trackerSearcher = useMemo(
+    () =>
+      createSearcher(products || [], {
+        keys: ['name', 'id', 'docId', 'variantLabel', 'groupName'],
+        nameKey: 'name',
+        maxResults: 30,
+        minScore: 22,
+      }),
+    [products]
+  );
+
   const searchMatches = useMemo(() => {
-    const q = String(queryText || '').trim().toLowerCase();
+    const q = String(queryText || '').trim();
     const list = products || [];
     if (!q) return list.slice(0, 25);
-    const out = [];
-    for (const p of list) {
-      const name = String(p.name || '').toLowerCase();
-      const idStr = String(p.id ?? '');
-      const docStr = String(p.docId || '');
-      if (name.includes(q) || idStr === q || idStr.includes(q) || docStr === q) {
-        out.push(p);
-        if (out.length >= 30) break;
-      }
-    }
-    return out;
-  }, [products, queryText]);
+    return trackerSearcher.search(q, { maxResults: 30, minScore: 22 }).map((r) => r.item);
+  }, [products, queryText, trackerSearcher]);
 
   const getProductTotalStock = (docId) =>
     (inventories || []).reduce((acc, inv) => acc + (Number(inv?.products?.[docId]?.quantity) || 0), 0);

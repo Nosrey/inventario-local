@@ -4,15 +4,21 @@ import {
   deriveProductGroups,
   detectCommonPrefixAndLabels,
   matchesExactInventoryQuery,
+  normalizeProductName,
   pickNextDistinctColor,
 } from './productVariants';
 
 describe('productVariants helpers', () => {
-  test('buildVariantFullName combines group prefix and variant label without duplicating prefix', () => {
-    expect(buildVariantFullName('Esmalte Tiffany', 'Rojo M44')).toBe('Esmalte Tiffany Rojo M44');
-    expect(buildVariantFullName('Esmalte Tiffany', 'M44')).toBe('Esmalte Tiffany M44');
-    expect(buildVariantFullName('Esmalte Tiffany', 'Esmalte Tiffany M44')).toBe('Esmalte Tiffany M44');
-    expect(buildVariantFullName('', 'Solo Nombre')).toBe('Solo Nombre');
+  test('normalizeProductName converts names to trimmed uppercase respecting Spanish characters', () => {
+    expect(normalizeProductName('  esmalte   tiffany prueba 1  ')).toBe('ESMALTE TIFFANY PRUEBA 1');
+    expect(normalizeProductName('uñas acrílicas')).toBe('UÑAS ACRÍLICAS');
+  });
+
+  test('buildVariantFullName combines group prefix and variant label in uppercase without duplicating prefix', () => {
+    expect(buildVariantFullName('Esmalte Tiffany', 'Rojo M44')).toBe('ESMALTE TIFFANY ROJO M44');
+    expect(buildVariantFullName('Esmalte Tiffany', 'M44')).toBe('ESMALTE TIFFANY M44');
+    expect(buildVariantFullName('Esmalte Tiffany', 'Esmalte Tiffany M44')).toBe('ESMALTE TIFFANY M44');
+    expect(buildVariantFullName('', 'Solo Nombre')).toBe('SOLO NOMBRE');
   });
   test('detectCommonPrefixAndLabels finds common prefix and generates clean labels sorted naturally', () => {
     const selected = [
@@ -34,7 +40,7 @@ describe('productVariants helpers', () => {
 
     const res = detectCommonPrefixAndLabels(selected);
     expect(res.suggestedGroupName).toBe('LIMA DE UÑAS');
-    expect(res.suggestedVariants.map((v) => v.variantLabel)).toEqual(['Rosa Pastel', 'VERDE']);
+    expect(res.suggestedVariants.map((v) => v.variantLabel)).toEqual(['ROSA PASTEL', 'VERDE']);
   });
 
   test('deriveProductGroups aggregates stock, available count, and price range per group', () => {
@@ -50,7 +56,7 @@ describe('productVariants helpers', () => {
 
     const groups = deriveProductGroups(products, inventories);
     expect(groups).toHaveLength(1);
-    expect(groups[0].groupName).toBe('Esmaltes');
+    expect(groups[0].groupName).toBe('ESMALTES');
     expect(groups[0].memberCount).toBe(2);
     expect(groups[0].availableCount).toBe(1);
     expect(groups[0].totalStock).toBe(6);

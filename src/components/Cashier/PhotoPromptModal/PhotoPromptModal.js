@@ -92,7 +92,7 @@ function PhotoPromptModal({ isOpen, onClose, product, onPhotoUploaded, onPhotoSk
         const file = files[i];
         if (!file.type.startsWith('image/')) continue;
 
-        const baseName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9.\-]/g, '_')}`;
+        const baseName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
 
         // Compress and upload full image
         const compressedFull = await compressImage(file);

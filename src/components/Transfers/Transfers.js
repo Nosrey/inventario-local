@@ -13,6 +13,7 @@ import {
   getDefaultWarehouseInventory,
   getInventoryRoleLabel,
 } from '../../utils/inventoryActions.js';
+import { normalizeProductName } from '../../utils/productVariants.js';
 
 function Transfers({ user }) {
   const { products, productsMap, inventories, settings, isOnline, reportConnectionIssue } = useData();
@@ -469,7 +470,7 @@ function Transfers({ user }) {
           historyItems.push({
             productDocId: key,
             productId: found?.id ?? null,
-            name,
+            name: normalizeProductName(name),
             quantity: effectiveTransferQty,
             originBefore,
             originAfter,
@@ -575,9 +576,11 @@ function Transfers({ user }) {
     return () => clearTimeout(timeout);
   }, [transferNotice]);
 
+  const totalUnits = items.reduce((s, i) => s + Number(i.quantity || 0), 0);
+
   return (
-    <div className="cashier-container">
-      <div className="cashier-header">
+    <div className="cashier-container transfers-page">
+      <div className="cashier-header transfers-page-header">
         <h2>Transferencias</h2>
         {transferNotice && (
           <div
@@ -585,83 +588,101 @@ function Transfers({ user }) {
             data-icon={transferNotice.type === 'success' ? '✓' : transferNotice.type === 'error' ? '✕' : 'ℹ'}
             role="status"
             aria-live="polite"
-            style={{ marginLeft: 16 }}
           >{transferNotice.message}</div>
         )}
       </div>
 
       <section className="transfers-body">
         <article className="cart-area transfers-card">
-      <div style={{ marginBottom: 12 }} className="transfer-selectors">
-        <div className="selector from">
-                <label className="label">Enviar desde</label>
-                {inventories.length === 0 ? (
-                  <div className="pill-select"><button disabled>No hay inventarios</button></div>
-                ) : (
-                  <div className="pill-select" ref={fromRef}>
-                    <button type="button" className={"active"} disabled={isTransferring} onClick={() => { setShowFromMenu(v => !v); setShowToMenu(false); }}>{inventories.find(i=>i.id===fromInventoryId)?.name || 'Seleccionar'}</button>
-                    {showFromMenu && (
-                      <div className="pill-menu">
-                        {inventories.map(inv => (
-                          <button key={inv.id} type="button" className={inv.id === fromInventoryId ? 'menu-item active' : 'menu-item'} onClick={() => { handleFromInventoryChange(inv.id); setShowFromMenu(false); }}>
-                            {inv.name} · {getInventoryRoleLabel(inv)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="transfer-arrow" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                  <path d="M3 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M13 6l6 6-6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </div>
-
-              <div className="selector to">
-                <label className="label">Enviar hacia</label>
-                {inventories.length < 2 ? (
-                  <div className="pill-select"><button disabled>No disponible</button></div>
-                ) : (
-                  <div className="pill-select" ref={toRef}>
-                    <button type="button" className={"active"} disabled={isTransferring} onClick={() => { setShowToMenu(v => !v); setShowFromMenu(false); }}>{inventories.find(i=>i.id===toInventoryId)?.name || 'Seleccionar'}</button>
-                    {showToMenu && (
-                      <div className="pill-menu">
-                        {inventories.map(inv => (
-                          <button key={inv.id} type="button" className={inv.id === toInventoryId ? 'menu-item active' : 'menu-item'} onClick={() => { handleToInventoryChange(inv.id); setShowToMenu(false); }}>
-                            {inv.name} · {getInventoryRoleLabel(inv)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="transfer-note muted small">Añade productos y confirma la transferencia entre inventarios.</div>
+          <div className="transfer-selectors">
+            <div className="selector from">
+              <label className="label">Origen (sale de)</label>
+              {inventories.length === 0 ? (
+                <div className="pill-select"><button type="button" disabled>Sin inventarios</button></div>
+              ) : (
+                <div className="pill-select" ref={fromRef}>
+                  <button
+                    type="button"
+                    className="active tr-inv-btn"
+                    disabled={isTransferring}
+                    onClick={() => { setShowFromMenu(v => !v); setShowToMenu(false); }}
+                  >
+                    <span className="tr-inv-btn-label">{inventories.find(i => i.id === fromInventoryId)?.name || 'Seleccionar'}</span>
+                    <span className="tr-inv-caret" aria-hidden="true">▾</span>
+                  </button>
+                  {showFromMenu && (
+                    <div className="pill-menu">
+                      {inventories.map(inv => (
+                        <button key={inv.id} type="button" className={inv.id === fromInventoryId ? 'menu-item active' : 'menu-item'} onClick={() => { handleFromInventoryChange(inv.id); setShowFromMenu(false); }}>
+                          <span>{inv.name}</span>
+                          <small className="tr-role-tag">{getInventoryRoleLabel(inv)}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-          <div className="transfers-list" aria-label="Productos para transferir">
-            {items.length > 0 && (
-              <div className="cart-header-row">
-                <div>Producto</div>
-                <div>En destino (antes)</div>
-                <div>Cant.</div>
-                <div>Total en destino</div>
-                <div></div>
-              </div>
-            )}
+            <div className="transfer-arrow active" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M4 12h16" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M14 6l6 6-6 6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
 
-            <div className="cart-body">
-              {items.length === 0 ? (
-                <div className="cart-empty">No hay productos añadidos. Usa el botón + para buscar productos.</div>
+            <div className="selector to">
+              <label className="label">Destino (entra a)</label>
+              {inventories.length < 2 ? (
+                <div className="pill-select"><button type="button" disabled>No disponible</button></div>
               ) : (
-                items.map(item => {
-                  // Use override values if provided, otherwise use current inventory values
-                  const destBefore = item.destStock !== undefined && item.destStock !== null 
-                    ? Number(item.destStock) 
+                <div className="pill-select" ref={toRef}>
+                  <button
+                    type="button"
+                    className="active tr-inv-btn"
+                    disabled={isTransferring}
+                    onClick={() => { setShowToMenu(v => !v); setShowFromMenu(false); }}
+                  >
+                    <span className="tr-inv-btn-label">{inventories.find(i => i.id === toInventoryId)?.name || 'Seleccionar'}</span>
+                    <span className="tr-inv-caret" aria-hidden="true">▾</span>
+                  </button>
+                  {showToMenu && (
+                    <div className="pill-menu">
+                      {inventories.map(inv => (
+                        <button key={inv.id} type="button" className={inv.id === toInventoryId ? 'menu-item active' : 'menu-item'} onClick={() => { handleToInventoryChange(inv.id); setShowToMenu(false); }}>
+                          <span>{inv.name}</span>
+                          <small className="tr-role-tag">{getInventoryRoleLabel(inv)}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="tr-add-inline-btn"
+              onClick={() => setIsModalOpen(true)}
+              disabled={isTransferring}
+            >
+              + Añadir producto
+            </button>
+          </div>
+
+          <div className="transfers-list" aria-label="Productos para transferir">
+            {items.length === 0 ? (
+              <div className="tr-empty-state">
+                <p>No hay productos en la lista de transferencia.</p>
+                <button type="button" className="tr-empty-add-btn" onClick={() => setIsModalOpen(true)}>
+                  + Buscar y añadir productos
+                </button>
+              </div>
+            ) : (
+              <div className="tr-items-grid">
+                {items.map(item => {
+                  const destBefore = item.destStock !== undefined && item.destStock !== null
+                    ? Number(item.destStock)
                     : Number(destInventoryProductMap?.[item.docId]?.quantity) || 0;
                   const originBefore = item.originStock !== undefined && item.originStock !== null
                     ? Number(item.originStock)
@@ -673,67 +694,84 @@ function Transfers({ user }) {
                   const hasCostUpdate = item.cost !== undefined && item.cost !== null;
                   const hasOriginQtyUpdate = item.originStock !== undefined && item.originStock !== null;
                   const hasDestQtyUpdate = item.destStock !== undefined && item.destStock !== null;
-                  return (
-                  <div className="cart-row" key={item.docId}>
-                    <div className="cart-cell">
-                      {(item.thumbnailWebp || item.thumbnail || item.image) && (
-                        <button
-                          className="cart-thumb-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const src = item.thumbnailWebp || item.thumbnail || item.image;
-                            setViewerSrc(src);
-                            setViewerOpen(true);
-                          }}
-                          aria-label={`Previsualizar ${item.name || 'imagen'}`}
-                        >
-                          <img className="cart-thumb" src={item.thumbnailWebp || item.thumbnail || item.image} alt={item.name || 'Imagen'} />
-                        </button>
-                      )}
-                      <div className="cart-name">
-                        {item.name}
-                        {(hasPriceUpdate || hasCostUpdate || hasOriginQtyUpdate || hasDestQtyUpdate) && (
-                          <div className="cart-badges">
-                            {hasPriceUpdate && <span className="cart-badge price-badge">Precio: ${item.price}</span>}
-                            {hasCostUpdate && <span className="cart-badge cost-badge">Costo: ${item.cost}</span>}
-                            {hasOriginQtyUpdate && <span className="cart-badge qty-badge">Origen: {item.originStock}</span>}
-                            {hasDestQtyUpdate && <span className="cart-badge qty-badge">Destino: {item.destStock}</span>}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <div className="cart-cell price">
-                      <div style={{ fontSize: '0.95rem', color: 'var(--c-text-dim)' }}>Antes: <strong style={{ color: 'var(--c-text)' }}>{destBefore}</strong></div>
-                      {hasOriginQtyUpdate && (
-                        <div style={{ fontSize: '0.85rem', color: 'var(--c-text-dim)', marginTop: '0.2rem' }}>
-                          Origen: {originBefore} → {originAfter}
-                        </div>
-                      )}
-                    </div>
-                    <div className="cart-cell quantity">
-                      <div className="qty-control">
-                        <QtyButton variant="minus" onClick={() => { decrement(item.docId); }} ariaLabel={`Restar 1 a ${item.name}`} disabled={item.quantity <= 1} />
-                        <div className="qty-number">{item.quantity}</div>
-                        <QtyButton variant="plus" onClick={() => { incrementQty(item.docId); }} ariaLabel={`Sumar 1 a ${item.name}`} disabled={qty >= originBefore} />
-                      </div>
-                    </div>
-                    <div className="cart-cell subtotal"><span style={{ fontWeight: 600 }}>Total: {destAfter}</span></div>
-                    <div className="cart-cell remove"><button className="remove-btn" onClick={() => removeItem(item.docId)} aria-label={`Eliminar ${item.name}`}>&times;</button></div>
-                  </div>
-                  );
-                })
-              )}
-            </div>
+                  const thumbSrc = item.thumbnailWebp || item.thumbnail || item.image || null;
 
-            <div className="cart-footer">
-              <div className="totals-block">
-                <div className="totals-line">Total items: <strong>{items.reduce((s,i)=>s+Number(i.quantity||0),0)}</strong></div>
+                  return (
+                    <div className="tr-item-card" key={item.docId}>
+                      <div className="tr-item-top">
+                        {thumbSrc ? (
+                          <button
+                            type="button"
+                            className="tr-thumb-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setViewerSrc(thumbSrc);
+                              setViewerOpen(true);
+                            }}
+                            aria-label={`Previsualizar ${item.name || 'imagen'}`}
+                          >
+                            <img className="tr-thumb-img" src={thumbSrc} alt={item.name || 'Imagen'} />
+                          </button>
+                        ) : (
+                          <div className="tr-thumb-ph" aria-hidden="true">?</div>
+                        )}
+
+                        <div className="tr-item-info">
+                          <div className="tr-item-name">{normalizeProductName(item.name)}</div>
+                          {(hasPriceUpdate || hasCostUpdate || hasOriginQtyUpdate || hasDestQtyUpdate) && (
+                            <div className="cart-badges">
+                              {hasPriceUpdate && <span className="cart-badge price-badge">Precio: ${item.price}</span>}
+                              {hasCostUpdate && <span className="cart-badge cost-badge">Costo: ${item.cost}</span>}
+                              {hasOriginQtyUpdate && <span className="cart-badge qty-badge">Origen editado: {item.originStock}</span>}
+                              {hasDestQtyUpdate && <span className="cart-badge qty-badge">Destino editado: {item.destStock}</span>}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          className="tr-remove-btn"
+                          onClick={() => removeItem(item.docId)}
+                          disabled={isTransferring}
+                          aria-label={`Eliminar ${item.name}`}
+                          title="Quitar de la lista"
+                        >
+                          ×
+                        </button>
+                      </div>
+
+                      <div className="tr-item-bottom">
+                        <div className="tr-stock-flow">
+                          <span className="tr-flow-chip is-origin">
+                            {originInventory?.name || 'Origen'}: {originBefore} → <strong>{originAfter}</strong>
+                          </span>
+                          <span className="tr-flow-chip is-dest">
+                            {destInventory?.name || 'Destino'}: {destBefore} → <strong>{destAfter}</strong>
+                          </span>
+                        </div>
+
+                        <div className="qty-control tr-qty-control">
+                          <QtyButton variant="minus" onClick={() => decrement(item.docId)} ariaLabel={`Restar 1 a ${item.name}`} disabled={isTransferring || item.quantity <= 1} />
+                          <div className="qty-number">{item.quantity}</div>
+                          <QtyButton variant="plus" onClick={() => incrementQty(item.docId)} ariaLabel={`Sumar 1 a ${item.name}`} disabled={isTransferring || qty >= originBefore} />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+            )}
+
+            <div className="tr-footer">
+              <div className="tr-footer-summary">
+                <span>{items.length} {items.length === 1 ? 'producto' : 'productos'}</span>
+                <strong>{totalUnits} {totalUnits === 1 ? 'unidad' : 'unidades'}</strong>
+              </div>
+              <div className="tr-footer-actions">
                 {items.length > 0 && (
                   <button
                     type="button"
-                    className="nmapm-btn"
+                    className="tr-clear-btn"
                     onClick={clearAllItems}
                     disabled={isTransferring}
                   >
@@ -741,15 +779,16 @@ function Transfers({ user }) {
                   </button>
                 )}
                 <button
-                  className="confirm-btn"
+                  type="button"
+                  className="confirm-btn tr-confirm-btn"
                   onClick={handleConfirm}
-                  disabled={isTransferring || items.reduce((s,i)=>s+Number(i.quantity||0),0) === 0}
+                  disabled={isTransferring || totalUnits === 0}
                 >
                   {isTransferring
                     ? 'Transfiriendo…'
-                    : items.reduce((s,i)=>s+Number(i.quantity||0),0) === 0
+                    : totalUnits === 0
                       ? 'Nada que confirmar'
-                      : 'Confirmar Transferencia'}
+                      : `Confirmar (${totalUnits})`}
                 </button>
               </div>
             </div>
