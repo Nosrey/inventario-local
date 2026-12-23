@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
 import './ProductSearchModal.css';
-import { createSearcher, matchesSmartQuery } from '../../../utils/smartSearch';
+import { createSearcher } from '../../../utils/smartSearch';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../../../firebase.js';
 import PhotoPromptModal from '../PhotoPromptModal/PhotoPromptModal.js';
@@ -239,10 +239,14 @@ function ProductSearchModal({
     if (!search.trim()) return productsWithStock;
     const q = search.toLowerCase();
     if (!localUseSmartSearch || !searcher) {
-      return productsWithStock.filter((p) => {
-        const hay = `${p.name || ''} ${p.variantLabel || ''} ${p.groupName || ''} ${p.id ?? ''} ${p.docId ?? ''}`;
-        return matchesSmartQuery(hay, search);
-      });
+      return productsWithStock.filter(
+        (p) =>
+          (p.name || '').toLowerCase().includes(q) ||
+          (p.variantLabel || '').toLowerCase().includes(q) ||
+          (p.groupName || '').toLowerCase().includes(q) ||
+          String(p.id).includes(q) ||
+          (p.docId && String(p.docId).includes(q))
+      );
     }
     try {
       const results = searcher.search(search, { maxResults: 800, minScore: 22 });

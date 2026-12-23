@@ -1876,6 +1876,31 @@
   gap: 0.75rem;
 }
 
+.cashier-product-search .lps-footer .lps-smart-search-toggle {
+  flex: 0 0 auto;
+  width: auto !important;
+  height: 40px;
+  min-height: 40px;
+  margin: 0 !important;
+  white-space: nowrap;
+}
+
+.cashier-product-search .lps-footer .lps-btn {
+  flex: 0 0 auto;
+  width: auto !important;
+  height: 40px;
+  min-height: 40px;
+  margin: 0 !important;
+  padding: 0 1.15rem !important;
+  border-radius: 10px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .cashier-product-search .lps-footer-hint {
   font-size: 0.76rem;
   color: var(--lps-text-dim);
